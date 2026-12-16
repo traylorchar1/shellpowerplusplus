@@ -315,6 +315,7 @@ typedef struct {
     // Mesh
     Model vehicle_model;
     Mesh vehicle_mesh; // Copy for raycasting
+    void *vehicle_bvh; // MeshBvh (raycast.h) over all the model's meshes: use VehicleRaycast
     BoundingBox mesh_bounds;
     BoundingBox mesh_bounds_raw; // Original bounds before transform
     Vector3 mesh_center_raw; // Original center for rotation pivot
@@ -559,6 +560,9 @@ float StringWiringResistance(AppState *app, const CellString *str, float *out_ju
 // The sims drive the car with its nose along -Z (heading 0 = nose north). True when
 // the loaded body is longer along X than along Z, i.e. it would be simulated sideways.
 bool CarLooksSideways(AppState *app);
+// Nearest hit of a world-space ray on the vehicle body (all meshes), via the BVH built
+// at mesh load. Same result as GetRayCollisionMesh, much faster on large meshes.
+RayCollision VehicleRaycast(AppState *app, Ray ray);
 // Gap (mm) between two cells' facing short edges when they sit in line along their
 // width (long) axis with those edges overlapping; 1e9 when they don't (side by side,
 // turned 90 deg, or offset sideways).

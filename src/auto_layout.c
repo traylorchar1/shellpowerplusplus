@@ -34,7 +34,7 @@ bool IsPointOnMesh(AppState *app, Vector3 position, float tolerance) {
     ray.position = (Vector3){position.x, app->mesh_bounds.max.y + 1.0f, position.z};
     ray.direction = (Vector3){0, -1, 0};
 
-    RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+    RayCollision hit = VehicleRaycast(app, ray);
 
     if (!hit.hit)
         return false;
@@ -85,7 +85,7 @@ bool IsCellFootprintValid(AppState *app, Vector3 position, Vector3 normal, float
         rayDown.position = (Vector3){checkPos.x, app->mesh_bounds.max.y + 1.0f, checkPos.z};
         rayDown.direction = (Vector3){0, -1, 0};
 
-        RayCollision hitDown = GetRayCollisionMesh(rayDown, app->vehicle_mesh, app->vehicle_model.transform);
+        RayCollision hitDown = VehicleRaycast(app, rayDown);
 
         if (!hitDown.hit) {
             return false;
@@ -108,7 +108,7 @@ bool IsCellFootprintValid(AppState *app, Vector3 position, Vector3 normal, float
         rayUp.position = Vector3Add(checkPos, (Vector3){0, 0.01f, 0});
         rayUp.direction = (Vector3){0, 1, 0};
 
-        RayCollision hitUp = GetRayCollisionMesh(rayUp, app->vehicle_mesh, app->vehicle_model.transform);
+        RayCollision hitUp = VehicleRaycast(app, rayUp);
 
         float clearance_required = 0.05f;
         if (hitUp.hit && hitUp.distance < clearance_required) {
@@ -187,7 +187,7 @@ float CalculateOcclusionScore(AppState *app, Vector3 position, Vector3 normal) {
             ray.position = Vector3Add(position, Vector3Scale(normal, 0.01f));
             ray.direction = rotated_sun_dir;
 
-            RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             if (hit.hit && hit.distance > 0.02f) {
                 occluded_count++;
             }
@@ -323,8 +323,6 @@ int RunAutoLayout(AppState *app) {
 
     SetStatus(app, "Auto-layout: finding %d cell positions...", target_cells);
 
-    Mesh *mesh = &app->vehicle_mesh;
-    Matrix transform = app->vehicle_model.transform;
 
     LayoutCandidate *candidates = (LayoutCandidate *)malloc(MAX_CANDIDATES * sizeof(LayoutCandidate));
     int candidate_count = 0;
@@ -407,7 +405,7 @@ int RunAutoLayout(AppState *app) {
             ray.position = (Vector3){gridPoint.x, app->mesh_bounds.max.y + 1.0f, gridPoint.z};
             ray.direction = (Vector3){0, -1, 0};
 
-            RayCollision hit = GetRayCollisionMesh(ray, *mesh, transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             if (!hit.hit)
                 continue;
 

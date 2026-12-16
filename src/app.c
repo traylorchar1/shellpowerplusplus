@@ -4,6 +4,7 @@
  */
 
 #include "app.h"
+#include "raycast.h"
 #include "auto_layout.h"
 #include "stl_loader.h"
 #include "updater.h"
@@ -408,6 +409,11 @@ bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, 
     return false;
 }
 
+RayCollision VehicleRaycast(AppState *app, Ray ray) {
+    if (app->vehicle_bvh) return BvhRaycast((MeshBvh *)app->vehicle_bvh, ray, app->vehicle_model.transform);
+    return GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform); // BVH build failed
+}
+
 bool CarLooksSideways(AppState *app) {
     if (!app->mesh_loaded) return false;
     float ex = app->mesh_bounds.max.x - app->mesh_bounds.min.x;
@@ -675,6 +681,8 @@ void AppClose(AppState *app) {
     if (app->mesh_loaded) {
         UnloadModel(app->vehicle_model);
     }
+    BvhFree((MeshBvh *)app->vehicle_bvh);
+    app->vehicle_bvh = NULL;
     UpdaterCleanup();
 }
 
@@ -749,6 +757,8 @@ static bool LoadVehicleMeshEx(AppState *app, const char *path, bool keep_layout)
         UnloadModel(app->vehicle_model);
         app->mesh_loaded = false;
     }
+    BvhFree((MeshBvh *)app->vehicle_bvh);
+    app->vehicle_bvh = NULL;
 
     // Load model (use custom STL loader for .stl files)
     if (IsSTLFile(path)) {
@@ -772,6 +782,8 @@ static bool LoadVehicleMeshEx(AppState *app, const char *path, bool keep_layout)
 
     // Keep a copy of mesh for raycasting
     app->vehicle_mesh = app->vehicle_model.meshes[0];
+    // Ray-cast acceleration over every mesh in the model (shadows, placement, layout)
+    app->vehicle_bvh = BvhBuild(app->vehicle_model);
 
     // Store path
     strncpy(app->mesh_path, path, MAX_PATH_LENGTH - 1);
@@ -924,7 +936,7 @@ float ComputeSurfaceLift(AppState *app, Vector3 pos, Vector3 normal, Vector3 tan
             Ray ray;
             ray.position = Vector3Add(p, Vector3Scale(normal, castH));
             ray.direction = Vector3Scale(normal, -1.0f);
-            RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             if (!hit.hit)
                 continue; // footprint overhangs the mesh edge here
             float height = castH - hit.distance; // surface height above the plane at this sample
@@ -2067,7 +2079,7 @@ Vector3 ApplyGridSnap(AppState *app, Vector3 position) {
         ray.position = (Vector3){snapped.x, app->mesh_bounds.max.y + 1.0f, snapped.z};
         ray.direction = (Vector3){0, -1, 0};
 
-        RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+        RayCollision hit = VehicleRaycast(app, ray);
         if (hit.hit) {
             snapped.y = hit.point.y;
         }
@@ -2086,7 +2098,7 @@ static Vector3 SnappedSurfaceNormal(AppState *app, Vector3 p, Vector3 fallback) 
     Ray down;
     down.position = (Vector3) {p.x, app->mesh_bounds.max.y + 1.0f, p.z};
     down.direction = (Vector3) {0, -1, 0};
-    RayCollision rc = GetRayCollisionMesh(down, app->vehicle_mesh, app->vehicle_model.transform);
+    RayCollision rc = VehicleRaycast(app, down);
     return rc.hit ? rc.normal : fallback;
 }
 
@@ -2108,7 +2120,7 @@ static bool ProjectToCenterline(AppState *app, Vector3 *point, Vector3 *normal) 
     Ray down;
     down.position = (Vector3){p.x, app->mesh_bounds.max.y + 1.0f, p.z};
     down.direction = (Vector3){0, -1, 0};
-    RayCollision rc = GetRayCollisionMesh(down, app->vehicle_mesh, app->vehicle_model.transform);
+    RayCollision rc = VehicleRaycast(app, down);
     if (!rc.hit) {
         return false;
     }
@@ -2178,7 +2190,7 @@ void DrawSnapGrid(AppState *app) {
         Vector2 mouse = GetMousePosition();
         if (mouse.x > app->sidebar_width) {
             Ray ray = GetMouseRay(mouse, app->cam.camera);
-            RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             if (hit.hit && hit.normal.y > 0.1f) {
                 origin = hit.point;
                 normal = hit.normal;
@@ -2389,7 +2401,7 @@ bool CheckCellShading(AppState *app, SolarCell *cell, Vector3 sun_dir) {
 
     // Check collision with mesh (distance filter rejects grazing self-hits,
     // matching the time sim and route sim)
-    RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+    RayCollision hit = VehicleRaycast(app, ray);
 
     return hit.hit && hit.distance > 0.02f;
 }
@@ -2695,7 +2707,7 @@ void RunTimeSimulationAnimated(AppState *app) {
                 } else {
                     // Occlusion check
                     Ray ray = {Vector3Add(pos, Vector3Scale(norm, 0.01f)), rotated_sun};
-                    RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+                    RayCollision hit = VehicleRaycast(app, ray);
                     cell->is_shaded = (hit.hit && hit.distance > 0.02f);
                 }
                 if (cell->is_shaded)
@@ -3002,7 +3014,7 @@ void AppUpdate(AppState *app) {
 
             // Grid origin setting mode - takes priority
             if (app->snap.setting_grid_origin) {
-                RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+                RayCollision hit = VehicleRaycast(app, ray);
                 if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && hit.hit) {
                     Vector3 point = hit.point;
                     Vector3 normal = hit.normal;
@@ -3032,7 +3044,7 @@ void AppUpdate(AppState *app) {
             else if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
                 if (app->placing_module && app->selected_module >= 0) {
                     // Place module at clicked location
-                    RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+                    RayCollision hit = VehicleRaycast(app, ray);
                     if (hit.hit) {
                         PlaceModule(app, app->selected_module, hit.point, hit.normal);
                     }
@@ -3046,7 +3058,7 @@ void AppUpdate(AppState *app) {
                         SetStatus(app, "Removed cell #%d", cell_id);
                     } else {
                         // Clicked on empty space - place new cell
-                        RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+                        RayCollision hit = VehicleRaycast(app, ray);
                         if (hit.hit) {
                             Vector3 snapPos = ApplyGridSnap(app, hit.point);
                             PlaceCellEx(app, snapPos, SnappedSurfaceNormal(app, snapPos, hit.normal), false);
@@ -3404,7 +3416,7 @@ void DrawMovePreview(AppState *app) {
 
     Vector2 mouse = GetMousePosition();
     Ray ray = GetMouseRay(mouse, app->cam.camera);
-    RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+    RayCollision hit = VehicleRaycast(app, ray);
 
     if (!hit.hit) return;
 
@@ -3629,7 +3641,7 @@ void DrawMeshShadowsOnSurface(AppState *app) {
 
         // Cast ray toward sun
         Ray ray = {rayStart, sun_dir};
-        RayCollision hit = GetRayCollisionMesh(ray, *mesh, transform);
+        RayCollision hit = VehicleRaycast(app, ray);
 
         // If ray hits something, this triangle is in shadow
         if (hit.hit && hit.distance > 0.01f) {
@@ -3863,7 +3875,7 @@ void AppDraw(AppState *app) {
         Vector2 mouse = GetMousePosition();
         if (mouse.x > app->sidebar_width) {
             Ray ray = GetMouseRay(mouse, app->cam.camera);
-            RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             if (hit.hit && hit.normal.y > 0.1f) {  // Only on upward-facing surfaces
                 CellPreset *preset = &app->cell;
                 // Apply grid snap to ghost position; normal must come from the

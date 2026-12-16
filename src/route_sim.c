@@ -462,7 +462,7 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
         bool shaded = true;
         if (facing > 0) {
             Ray ray = {Vector3Add(pos, Vector3Scale(n, 0.01f)), sun};
-            RayCollision hit = GetRayCollisionMesh(ray, app->vehicle_mesh, app->vehicle_model.transform);
+            RayCollision hit = VehicleRaycast(app, ray);
             shaded = (hit.hit && hit.distance > 0.02f);
         }
         float up = -n.x * sinf(roll) + n.y * cosf(roll); // sky view of the (tilted) cell

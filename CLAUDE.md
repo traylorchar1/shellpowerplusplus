@@ -50,6 +50,8 @@ All sims put the car's nose along world -Z (heading 0 = nose north; `CalculateSu
 
 Cells store `local_position`/`local_normal` in **mesh-local** coordinates (pre-transform). World coordinates are derived on the fly via `CellGetWorldPosition` / `CellGetWorldNormal`, so the user can rescale or rotate the imported mesh and existing cells follow correctly. Anywhere you need world positions for raycasting/rendering/simulation, call those helpers — never assume `local_position` is the world position.
 
+Ray casts against the car go through `VehicleRaycast(app, ray)` (app.c), never `GetRayCollisionMesh` directly. It uses a BVH (`src/raycast.c`, `app->vehicle_bvh`) built over **all** the model's meshes in mesh-local coordinates when a mesh loads (`LoadVehicleMeshEx`) and freed on unload/close, so rescaling or rotating the mesh needs no rebuild. Hits match raylib's (same Möller–Trumbore test and tolerance, nearest hit, `distance` = ray parameter); if the build fails it falls back to `GetRayCollisionMesh` on `meshes[0]`. On a 650k-triangle body a ray costs ~3 µs instead of ~6.6 ms.
+
 ### Simulation (`src/simulation/`)
 
 The simulation is a real single-diode IV-curve model, not a cosine-only approximation:

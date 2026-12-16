@@ -164,6 +164,7 @@ set(SOURCES
     src/simulation/bypass_model.c
     src/route_sim.c
     src/wsc_data.c
+    src/raycast.c
     src/diode_optimizer.c
 )
 
