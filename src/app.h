@@ -558,6 +558,12 @@ float StringWiringResistance(AppState *app, const CellString *str, float *out_ju
 // The sims drive the car with its nose along -Z (heading 0 = nose north). True when
 // the loaded body is longer along X than along Z, i.e. it would be simulated sideways.
 bool CarLooksSideways(AppState *app);
+// Bypass diode terminals may only sit where two cells meet short end to short end:
+// the cells are in line along their width (long) axis, one width + gap apart.
+bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b);
+// True if a diode from start_cell_id to end_cell_id (same string, either order) has both
+// terminals on short-end junctions (or on the string's ends). On failure writes why to why.
+bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
 float MpptVinMinTooHigh(AppState *app);

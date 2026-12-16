@@ -56,8 +56,9 @@ The `xattr` line removes macOS's download quarantine; without it macOS will refu
 1) Place cells and wire your strings (Cells and Wire tabs).
 2) Open the Sim tab. The top shows what will be simulated: route, race plan, weather and your array.
 3) Click **Route power**: energy into the battery over the race, split into driving, control stops and charging, per day, plus diode losses and the worst cell hotspot.
-4) Click **Optimise bypass diodes** (PMEG045T100EPE by default; change it under advanced settings). It replaces all diodes on the wired strings. `Max diodes` is the budget. The report shows the gain over no diodes and over the same number of evenly spaced diodes, and route energy at each diode count, so you can see where extra diodes stop paying off. The exact cell ranges are on **Wire tab → Export Spec Sheet**.
-5) Save with **Import tab → Save Project** (`.shp`). The file keeps the mesh, cells, wiring, diodes and settings. Rewire and optimise again to compare layouts.
+4) Diodes can only connect where two cells meet short end to short end (or at a string's ends), so how you wire decides where diodes can go. This applies to the optimiser and to diodes you place by hand. The report lists each string's short-end joints.
+5) Click **Optimise bypass diodes** (PMEG045T100EPE by default; change it under advanced settings). It replaces all diodes on the wired strings. `Max diodes` is the budget. The report shows the gain over no diodes and over the same number of evenly spaced diodes, and route energy at each diode count, so you can see where extra diodes stop paying off. The exact cell ranges are on **Wire tab → Export Spec Sheet**.
+6) Save with **Import tab → Save Project** (`.shp`). The file keeps the mesh, cells, wiring, diodes and settings. Rewire and optimise again to compare layouts.
 
 The cell reverse-bias values (`Rev Rsh`, `Rev Vbr`, `Rev a`, `Rev m`, under advanced settings) are placeholders until you measure your cells. Back-contact cells typically break down at only a few volts (try `Rev Vbr` ≈ 4–5 V); run the optimiser at a couple of values to see how much it matters.
 

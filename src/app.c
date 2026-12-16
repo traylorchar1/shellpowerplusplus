@@ -351,6 +351,69 @@ static int SolveStringPhysical(AppState *app, const CellString *str, const float
     return n;
 }
 
+bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b) {
+    SolarCell *ca = (SolarCell *)a, *cb = (SolarCell *)b;
+    Vector3 ta = CellGetWorldTangent(app, ca), tb = CellGetWorldTangent(app, cb);
+    if (fabsf(Vector3DotProduct(ta, tb)) < 0.9f) return false; // one is turned 90 deg
+    Vector3 n = CellGetWorldNormal(app, ca);
+    Vector3 d = Vector3Subtract(CellGetWorldPosition(app, cb), CellGetWorldPosition(app, ca));
+    d = Vector3Subtract(d, Vector3Scale(n, Vector3DotProduct(d, n))); // ignore curvature height
+    Vector3 side = Vector3Normalize(Vector3CrossProduct(n, ta));
+    float along = fabsf(Vector3DotProduct(d, ta)), across = fabsf(Vector3DotProduct(d, side));
+    float W = app->cell.width, H = app->cell.height;
+    float gap = fmaxf(app->snap.cell_gap, app->snap.cell_gap_v);
+    float slack = fmaxf(0.01f, 0.05f * W); // tolerate a few mm of spacing / curvature
+    return along > 0.9f * W && along < W + gap + slack && across < 0.3f * H;
+}
+
+// Cell index at a given series position of a string, or -1
+static int CellAtOrder(AppState *app, int string_id, int order) {
+    for (int c = 0; c < app->cell_count; c++)
+        if (app->cells[c].string_id == string_id && app->cells[c].order_in_string == order) return c;
+    return -1;
+}
+
+bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
+    int ia = -1, ib = -1;
+    for (int c = 0; c < app->cell_count; c++) {
+        if (app->cells[c].id == start_cell_id) ia = c;
+        if (app->cells[c].id == end_cell_id) ib = c;
+    }
+    if (ia < 0 || ib < 0 || app->cells[ia].string_id < 0 || app->cells[ia].string_id != app->cells[ib].string_id) {
+        if (why) snprintf(why, why_len, "Both diode ends must be cells of the same string");
+        return false;
+    }
+    int sid = app->cells[ia].string_id;
+    int oa = app->cells[ia].order_in_string, ob = app->cells[ib].order_in_string;
+    if (oa > ob) {
+        int t = oa;
+        oa = ob;
+        ob = t;
+    }
+    int last = -1;
+    for (int c = 0; c < app->cell_count; c++)
+        if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
+    // Terminal before the first cell: string end, or a short-end joint with the previous cell
+    if (oa > 0) {
+        int p = CellAtOrder(app, sid, oa - 1), q = CellAtOrder(app, sid, oa);
+        if (p < 0 || q < 0 || !CellsShortEndAdjacent(app, &app->cells[p], &app->cells[q])) {
+            if (why)
+                snprintf(why, why_len, "Diode start: cells %d-%d meet on their long sides, not short ends", oa, oa + 1);
+            return false;
+        }
+    }
+    if (ob < last) {
+        int p = CellAtOrder(app, sid, ob), q = CellAtOrder(app, sid, ob + 1);
+        if (p < 0 || q < 0 || !CellsShortEndAdjacent(app, &app->cells[p], &app->cells[q])) {
+            if (why)
+                snprintf(why, why_len, "Diode end: cells %d-%d meet on their long sides, not short ends", ob + 1,
+                         ob + 2);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CarLooksSideways(AppState *app) {
     if (!app->mesh_loaded) return false;
     float ex = app->mesh_bounds.max.x - app->mesh_bounds.min.x;
@@ -3041,7 +3104,12 @@ void AppUpdate(AppState *app) {
                             SetStatus(app, "Selected start cell #%d. Click end cell.", cell_id);
                         } else {
                             // Second click - create bypass diode
-                            if (cell_id != app->bypass_diode_start_cell) {
+                            char why[160];
+                            if (cell_id != app->bypass_diode_start_cell &&
+                                !DiodeSegmentOnShortEnds(app, app->bypass_diode_start_cell, cell_id, why,
+                                                         sizeof(why))) {
+                                SetStatus(app, "Diode not added: %s", why);
+                            } else if (cell_id != app->bypass_diode_start_cell) {
                                 int diode_id = AddBypassDiode(app, app->bypass_diode_start_cell, cell_id);
                                 if (diode_id >= 0) {
                                     SetStatus(app, "Added bypass diode #%d", diode_id);

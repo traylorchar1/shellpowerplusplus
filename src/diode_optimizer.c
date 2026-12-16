@@ -17,6 +17,8 @@
 // 4. Diode segments longer than the diode's reverse-voltage rating allows are split.
 // 5. Refinement: slide every segment boundary a few cells either way and remove any
 //    diode whose losses outweigh its gain, while route energy keeps rising.
+// Diode terminals may only sit on short-end junctions (cells meeting short end to
+// short end, CellsShortEndAdjacent) or on the string's ends; every move obeys this.
 // Energies use the same physics as the route sim (bypass_model.c, wiring resistance,
 // MPPT model) on a coarser current grid; the final layout is re-run through the normal
 // route sim for the reported numbers.
@@ -93,6 +95,8 @@ typedef struct {
     float energy; // current race energy of this string (Wh)
     float e_none; // with no diodes
     float sun_min, sun_max; // least and most sunlit cell over the race (Wh/m2)
+    unsigned char *jok;     // n+1: jok[k] = a diode terminal may sit before position k (k = 0, n: string ends)
+    int n_joints;           // short-end junctions inside the string
     int version;
     Block blocks[OPT_MAX_BLOCKS];
     int nb;
@@ -194,6 +198,13 @@ static int MoveRuns(const Block *bl, int move, int p, int *ra, int *rb, bool *rd
 
 static int MoveAdds(int move) { return move == MOVE_SPLIT2 ? 2 : 1; }
 
+// Every diode run must start and end on an allowed terminal
+static bool RunsValid(const StrOpt *so, const int *ra, const int *rb, const bool *rd, int nr) {
+    for (int r = 0; r < nr; r++)
+        if (rd[r] && rb[r] >= ra[r] && (!so->jok[ra[r]] || !so->jok[rb[r] + 1])) return false;
+    return true;
+}
+
 static float MoveEnergy(const OptCtx *oc, const StrOpt *so, int j, int move, int p) {
     int ra[3], rb[3];
     bool rd[3];
@@ -201,29 +212,39 @@ static float MoveEnergy(const OptCtx *oc, const StrOpt *so, int j, int move, int
     return ReplaceEnergy(oc, so, j, 1, ra, rb, rd, nr);
 }
 
-// Scan split positions for one move type: coarse stride, then refine around the best
+// Scan the allowed split positions for one move type: coarse stride, then refine
+// around the best
 static void ScanMove(const OptCtx *oc, const StrOpt *so, int j, int move, int lo, int hi, float *best_gain,
                      int *best_move, int *best_p) {
     if (hi < lo) return;
-    int len = hi - lo + 1;
-    int stride = len > 24 ? 4 : (len > 10 ? 2 : 1);
+    static int cand[MAX_CELLS_PER_STRING + 1];
+    int nc = 0;
+    for (int p = lo; p <= hi; p++) {
+        int ra[3], rb[3];
+        bool rd[3];
+        int nr = MoveRuns(&so->blocks[j], move, p, ra, rb, rd);
+        if (RunsValid(so, ra, rb, rd, nr)) cand[nc++] = p;
+    }
+    if (nc == 0) return;
+    int stride = nc > 24 ? 4 : (nc > 10 ? 2 : 1);
     int add = MoveAdds(move);
     float best = -1e30f;
-    int bp = -1;
-    for (int p = lo; p <= hi; p += stride) {
-        float g = (MoveEnergy(oc, so, j, move, p) - so->energy) / add;
-        if (g > best) best = g, bp = p;
+    int bi = -1;
+    for (int i = 0; i < nc; i += stride) {
+        float g = (MoveEnergy(oc, so, j, move, cand[i]) - so->energy) / add;
+        if (g > best) best = g, bi = i;
     }
     if (stride > 1) {
-        int a = bp - stride + 1, b = bp + stride - 1;
-        if (a < lo) a = lo;
-        if (b > hi) b = hi;
-        for (int p = a; p <= b; p++) {
-            if (p == bp) continue;
-            float g = (MoveEnergy(oc, so, j, move, p) - so->energy) / add;
-            if (g > best) best = g, bp = p;
+        int a = bi - stride + 1, b = bi + stride - 1;
+        if (a < 0) a = 0;
+        if (b > nc - 1) b = nc - 1;
+        for (int i = a; i <= b; i++) {
+            if (i == bi) continue;
+            float g = (MoveEnergy(oc, so, j, move, cand[i]) - so->energy) / add;
+            if (g > best) best = g, bi = i;
         }
     }
+    int bp = bi >= 0 ? cand[bi] : -1;
     if (bp >= 0 && best > *best_gain) {
         *best_gain = best;
         *best_move = move;
@@ -362,6 +383,7 @@ static int Refine(const OptCtx *oc, StrOpt *so, bool (*cancel)(void)) {
                 if (R->diode && R->b - q > oc->max_seg) continue;
                 int ra[2] = {L->a, q + 1}, rb[2] = {q, R->b};
                 bool rd[2] = {L->diode, R->diode};
+                if (!RunsValid(so, ra, rb, rd, 2)) continue;
                 float e = ReplaceEnergy(oc, so, j, 2, ra, rb, rd, 2);
                 if (e > best) best = e, bq = q;
             }
@@ -394,9 +416,19 @@ static float UniformEnergy(const OptCtx *oc, StrOpt *so, int d) {
     float *V = (float *)calloc((size_t)so->steps * OPT_K, sizeof(float));
     float E[OPT_K];
     if (!V) return 0;
-    for (int s = 0; s < (d > 0 ? d : 1); s++) {
-        int a = d > 0 ? (int)((long)so->n * s / d) : 0;
-        int b = d > 0 ? (int)((long)so->n * (s + 1) / d) - 1 : so->n - 1;
+    // Boundaries as even as the short-end joints allow
+    static int bnd[MAX_BYPASS_DIODES + 2];
+    int nbd = 0;
+    bnd[nbd++] = 0;
+    for (int k = 1; k < d; k++) {
+        int target = (int)((long)so->n * k / d), best = -1;
+        for (int q = bnd[nbd - 1] + 1; q < so->n; q++)
+            if (so->jok[q] && (best < 0 || abs(q - target) < abs(best - target))) best = q;
+        if (best > bnd[nbd - 1]) bnd[nbd++] = best;
+    }
+    bnd[nbd++] = so->n;
+    for (int s = 0; s < nbd - 1; s++) {
+        int a = bnd[s], b = bnd[s + 1] - 1;
         for (int t = 0; t < so->steps; t++) {
             BlockVoltage(oc, so, t, a, b, d > 0, E);
             for (int k = 0; k < OPT_K; k++)
@@ -412,6 +444,7 @@ static float UniformEnergy(const OptCtx *oc, StrOpt *so, int d) {
 
 static void FreeStr(StrOpt *so) {
     free(so->cell);
+    free(so->jok);
     free(so->pref);
     free(so->tpref);
     free(so->di);
@@ -506,6 +539,15 @@ void RunDiodeOptimizer(AppState *app) {
         for (int i = 0; o->cell && i < n; i++)
             o->cell[i] = oc_buf[i].c;
         o->n = n;
+        o->jok = (unsigned char *)calloc(n + 1, 1);
+        if (o->jok && o->cell) {
+            o->jok[0] = o->jok[n] = 1; // string ends: the diode lands on the string's lead
+            for (int k = 1; k < n; k++)
+                if (CellsShortEndAdjacent(app, &app->cells[o->cell[k - 1]], &app->cells[o->cell[k]])) {
+                    o->jok[k] = 1;
+                    o->n_joints++;
+                }
+        }
         o->steps = cache.steps;
         o->wire_r = StringWiringResistance(app, str, NULL);
         o->pref = (float *)malloc((size_t)cache.steps * (n + 1) * OPT_K * sizeof(float));
@@ -513,7 +555,7 @@ void RunDiodeOptimizer(AppState *app) {
         o->di = (float *)malloc(cache.steps * sizeof(float));
         o->Vtot = (float *)malloc((size_t)cache.steps * OPT_K * sizeof(float));
         o->blocks[0].E = NewE(o);
-        if (!o->cell || !o->pref || !o->tpref || !o->di || !o->Vtot || !o->blocks[0].E) {
+        if (!o->cell || !o->jok || !o->pref || !o->tpref || !o->di || !o->Vtot || !o->blocks[0].E) {
             oom = true;
             o->nb = 1;
             FreeStr(o);
@@ -657,7 +699,7 @@ void RunDiodeOptimizer(AppState *app) {
     }
 
     // 4. Reverse-voltage rating: split over-long diode segments (best position)
-    int forced = 0;
+    int forced = 0, unsplittable = 0;
     for (int i = 0; i < ns; i++) {
         for (int guard = 0; guard < OPT_MAX_BLOCKS; guard++) {
             int j = -1;
@@ -670,7 +712,10 @@ void RunDiodeOptimizer(AppState *app) {
             float bg = -1e30f;
             int mv = MOVE_NONE, p = -1;
             ScanMove(&oc, &so[i], j, MOVE_SPLIT1, so[i].blocks[j].a, so[i].blocks[j].b - 1, &bg, &mv, &p);
-            if (mv == MOVE_NONE || !ApplyMove(&oc, &so[i], j, MOVE_SPLIT1, p)) break;
+            if (mv == MOVE_NONE || !ApplyMove(&oc, &so[i], j, MOVE_SPLIT1, p)) {
+                unsplittable++; // no short-end junction inside it
+                break;
+            }
             forced++;
         }
     }
@@ -727,8 +772,11 @@ void RunDiodeOptimizer(AppState *app) {
         REP("cell's sunlight in its string: too little\nmismatch for a diode to pay for itself.\n");
     } else {
         REP("Route energy %.0f Wh (%+.0f vs no diodes)\n", e_opt, e_opt - e0);
-        REP("%d diodes, %+.0f Wh vs evenly spaced\n", total, e_opt - e_uni);
+        REP("%d diodes, %+.0f Wh vs evenly spaced at joints\n", total, e_opt - e_uni);
         if (forced) REP("%d split for the %.0f V rating (max %d cells)\n", forced, dm->vr_max, max_seg);
+        if (unsplittable)
+            REP("WARNING: %d diode segment(s) exceed the %.0f V rating with no short-end joint to split at\n",
+                unsplittable, dm->vr_max);
         if (dropped) REP("Fine-tuning removed %d (cost > gain)\n", dropped);
         if (total >= budget) REP("Budget of %d used: raise it to try more\n", budget);
         // Gain curve: race energy after the greedy step that reached each diode count
@@ -746,11 +794,12 @@ void RunDiodeOptimizer(AppState *app) {
         if (last_printed != nc - 1) REP(" %d:%+.0f", curve_n[nc - 1], curve_e[nc - 1] - e0);
         REP("\n");
     }
+    REP("Diodes only at short-end joints (string ends count):\n");
     for (int i = 0; i < ns; i++) {
         int d = DiodeCount(&so[i]);
-        if (d) REP("S%d (%d cells): %d diodes, %+.0f Wh\n", app->strings[so[i].sid].id, so[i].n, d,
-                   so[i].energy - so[i].e_none);
-        else REP("S%d (%d cells): no diodes\n", app->strings[so[i].sid].id, so[i].n);
+        if (d) REP("S%d (%d cells, %d joints): %d diodes, %+.0f Wh\n", app->strings[so[i].sid].id, so[i].n,
+                   so[i].n_joints, d, so[i].energy - so[i].e_none);
+        else REP("S%d (%d cells, %d joints): no diodes\n", app->strings[so[i].sid].id, so[i].n, so[i].n_joints);
     }
     REP("Cell ranges: Wire tab > Export Spec Sheet\n");
 #undef REP
