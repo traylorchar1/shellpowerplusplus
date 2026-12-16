@@ -708,7 +708,16 @@ void RunDiodeOptimizer(AppState *app) {
         if (len < (int)cap) len += snprintf(rep + len, cap - len, __VA_ARGS__);                                       \
     } while (0)
     REP("%s diodes, %s\n", dm->short_name, rs->use_log ? "race plan" : "constant speed");
-    if (total == 0) {
+    if (e0 < 1.0f) {
+        float v = MpptVinMinTooHigh(app);
+        REP("Route energy is 0 Wh even without diodes,\nso nothing can be compared.\n");
+        if (v > 0)
+            REP("MPPT Vin min (%.0f V) is above your strings' working voltage (~%.0f V): they never reach the MPPT. "
+                "TPEE input minimum is 6 V (the battery minimum is a different setting).\n",
+                app->sim_settings.mppt_vin_min, v);
+        else
+            REP("Check the MPPT and battery settings (advanced).\n");
+    } else if (total == 0) {
         REP("No diode placement raises route energy\nby %.1f Wh or more.\n", min_gain);
         REP("Best single change: %+.1f Wh over the race\n", first_best > -1e29f ? first_best : 0.0f);
         float worst = 1.0f;

@@ -46,6 +46,8 @@ The sidebar swaps panels based on `app->mode`: `Import` → `Cells` → `Wire` �
 
 ### Coordinate system
 
+All sims put the car's nose along world -Z (heading 0 = nose north; `CalculateSunDirection` rotates the sun into that frame). The 3D view draws a NOSE arrow there; `CarLooksSideways` flags a body longer along X than Z, and the Import/Sim tabs warn so the user turns it with Y +/-90. A project saved without a mesh sets `layout_needs_mesh`, so the next `LoadVehicleMesh` keeps its cells.
+
 Cells store `local_position`/`local_normal` in **mesh-local** coordinates (pre-transform). World coordinates are derived on the fly via `CellGetWorldPosition` / `CellGetWorldNormal`, so the user can rescale or rotate the imported mesh and existing cells follow correctly. Anywhere you need world positions for raycasting/rendering/simulation, call those helpers — never assume `local_position` is the world position.
 
 ### Simulation (`src/simulation/`)

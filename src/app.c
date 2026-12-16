@@ -351,6 +351,24 @@ static int SolveStringPhysical(AppState *app, const CellString *str, const float
     return n;
 }
 
+bool CarLooksSideways(AppState *app) {
+    if (!app->mesh_loaded) return false;
+    float ex = app->mesh_bounds.max.x - app->mesh_bounds.min.x;
+    float ez = app->mesh_bounds.max.z - app->mesh_bounds.min.z;
+    return ex > 1.3f * ez;
+}
+
+float MpptVinMinTooHigh(AppState *app) {
+    if (app->sim_settings.mppt_type == MPPT_NONE) return 0;
+    float vmin = 1e30f;
+    for (int s = 0; s < app->string_count; s++)
+        if (app->strings[s].cell_count > 0) {
+            float v = app->strings[s].cell_count * app->cell.vmp * 0.92f; // warm-cell working voltage
+            if (v < vmin) vmin = v;
+        }
+    return (vmin < 1e29f && app->sim_settings.mppt_vin_min >= vmin) ? vmin : 0;
+}
+
 float SimAllStringsNetPower(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
                             float *diode_cond_w, float *diode_leak_w, float *hotspot_w) {
     float net = 0;
@@ -651,7 +669,21 @@ void CheckForUpdatesOnStartup(AppState *app) {
 // were just read from the file instead of starting a fresh layout.
 static bool LoadVehicleMeshEx(AppState *app, const char *path, bool keep_layout);
 
-bool LoadVehicleMesh(AppState *app, const char *path) { return LoadVehicleMeshEx(app, path, false); }
+bool LoadVehicleMesh(AppState *app, const char *path) {
+    // A project saved without its mesh: attach the body to the loaded cells instead of clearing them
+    bool keep = app->layout_needs_mesh && app->cell_count > 0;
+    bool ok = LoadVehicleMeshEx(app, path, keep);
+    if (ok) {
+        app->layout_needs_mesh = false;
+        if (keep) {
+            for (int i = 0; i < app->cell_count; i++)
+                RecomputeCellLift(app, &app->cells[i]);
+            SetStatus(app, "Loaded mesh %s and kept the project's %d cells and %d strings", GetFileName(path),
+                      app->cell_count, app->string_count);
+        }
+    }
+    return ok;
+}
 
 static bool LoadVehicleMeshEx(AppState *app, const char *path, bool keep_layout) {
     // Unload existing mesh
@@ -3832,8 +3864,28 @@ void AppDraw(AppState *app) {
         }
     }
 
+    // Driving direction: the sims put the car's nose along -Z
+    Vector3 nose_tip = {0};
+    if (app->mesh_loaded) {
+        BoundingBox b = app->mesh_bounds;
+        float cx = (b.min.x + b.max.x) * 0.5f, top = b.max.y + 0.05f;
+        float len = 0.25f * (b.max.z - b.min.z);
+        if (len < 0.4f) len = 0.4f;
+        Vector3 a0 = {cx, top, b.min.z + len * 0.5f}, a1 = {cx, top, b.min.z - len};
+        Color nc = CarLooksSideways(app) ? RED : ORANGE;
+        DrawCylinderEx(a0, a1, 0.025f, 0.025f, 8, nc);
+        DrawCylinderEx(a1, (Vector3) {cx, top, b.min.z - len - 0.25f}, 0.09f, 0.0f, 12, nc);
+        nose_tip = (Vector3) {cx, top + 0.1f, b.min.z - len - 0.3f};
+    }
+
     EndMode3D();
     EndScissorMode();
+    if (app->mesh_loaded) {
+        Vector2 sp = GetWorldToScreen(nose_tip, app->cam.camera);
+        if (sp.x > viewX && sp.x < viewX + viewW && sp.y > 0 && sp.y < viewH)
+            DrawText("NOSE (driving direction)", (int)sp.x - 70, (int)sp.y - 20, 16,
+                     CarLooksSideways(app) ? RED : ORANGE);
+    }
 
     // Draw coordinate axes legend in bottom-right corner of 3D view
     int legendX = app->screen_width - 90;
@@ -3898,6 +3950,7 @@ bool SaveProject(AppState *app, const char *path) {
     fprintf(f, "%s %d\n", PROJECT_FILE_MAGIC, PROJECT_FILE_VERSION);
 
     // Embed the mesh file bytes if we have one loaded.
+    bool mesh_saved = false;
     if (app->mesh_loaded && app->mesh_path[0]) {
         FILE *mf = fopen(app->mesh_path, "rb");
         if (mf) {
@@ -3914,6 +3967,7 @@ bool SaveProject(AppState *app, const char *path) {
                         fprintf(f, "MESH_BEGIN\n");
                         fwrite(buf, 1, (size_t)sz, f);
                         fprintf(f, "\n");
+                        mesh_saved = true;
                     }
                     free(buf);
                 }
@@ -3979,7 +4033,8 @@ bool SaveProject(AppState *app, const char *path) {
 
     fprintf(f, "END\n");
     fclose(f);
-    SetStatus(app, "Saved project: %s", path);
+    if (mesh_saved) SetStatus(app, "Saved project: %s", path);
+    else SetStatus(app, "Saved project WITHOUT the body mesh (none loaded, or its file moved): %s", path);
     return true;
 }
 
@@ -4256,6 +4311,20 @@ bool LoadProject(AppState *app, const char *path) {
         }
     }
 
+    app->layout_needs_mesh = false;
+    if (!loaded_mesh_path[0]) {
+        if (app->mesh_loaded) {
+            // No mesh in the file: keep the mesh already open, with the project's scale/rotation
+            UpdateMeshTransform(app);
+            for (int i = 0; i < app->cell_count; i++)
+                RecomputeCellLift(app, &app->cells[i]);
+        } else {
+            app->layout_needs_mesh = true;
+            SetStatus(app, "Project has %d cells but no body mesh: Load mesh file now (cells are kept)",
+                      app->cell_count);
+            return true;
+        }
+    }
     SetStatus(app, "Loaded project: %d cells, %d strings, %d bypass diodes", app->cell_count, app->string_count,
               app->bypass_diode_count);
     return true;

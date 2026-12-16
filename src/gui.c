@@ -464,6 +464,8 @@ sidebar_end:
     GuiUnlock(); // dropdowns drawn after the sidebar must stay interactive
 }
 
+static void InfoText(int x, int *y, int w, const char *text);
+
 int DrawImportPanel(AppState *app, int x, int y, int w) {
     GuiLabel((Rectangle) {x, y, w, 20}, "MESH IMPORT");
     y += 25;
@@ -585,6 +587,11 @@ int DrawImportPanel(AppState *app, int x, int y, int w) {
         y += 27;
 
         // Reset rotation button
+        InfoText(x, &y, w, CarLooksSideways(app)
+                                   ? "WARNING: the car is sideways to the orange NOSE arrow. Turn it with Y -90 or +90 until "
+                                     "its nose points along the arrow: the sims drive the car that way."
+                                   : "Check the car's nose points along the NOSE arrow (Y -90/+90 to turn it): the sims "
+                                     "drive the car that way.");
         if (GuiButton((Rectangle) {x, y, w, 22}, "Reset Rotation")) {
             app->mesh_rotation = (Vector3) {0, 0, 0};
             transformChanged = true;
@@ -1256,6 +1263,28 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         InfoText(x, &y, w, b);
     }
 
+    // ---- Problems that would make the results meaningless ----
+    {
+        char warn[400] = {0};
+        int wl = 0;
+        if (CarLooksSideways(app))
+            wl += snprintf(warn + wl, sizeof(warn) - wl,
+                           "WARNING: car is sideways to the NOSE arrow, so the sun and canopy shadows are 90 deg off. "
+                           "Turn it in the Import tab (Y -90/+90).\n");
+        float vmp = MpptVinMinTooHigh(app);
+        if (vmp > 0 && wl < (int)sizeof(warn))
+            snprintf(warn + wl, sizeof(warn) - wl,
+                     "WARNING: MPPT Vin min %.0f V is above your strings' ~%.0f V, so they give 0 W. "
+                     "TPEE minimum input is 6 V (advanced > Vin min).\n",
+                     app->sim_settings.mppt_vin_min, vmp);
+        if (warn[0]) {
+            Color old = GetColor(GuiGetStyle(LABEL, TEXT_COLOR_NORMAL));
+            GuiSetStyle(LABEL, TEXT_COLOR_NORMAL, ColorToInt(RED));
+            InfoText(x, &y, w, warn);
+            GuiSetStyle(LABEL, TEXT_COLOR_NORMAL, ColorToInt(old));
+        }
+    }
+
     // ---- The two actions ----
     if (GuiButton((Rectangle) {x, y, w, 34}, "#131#Route power")) RunRouteSimulation(app);
     y += 38;
@@ -1365,7 +1394,7 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         static FloatFieldState g_vbatt, g_vinmin;
         FloatField(app, x, y, "Battery:", &g_vbatt, &app->sim_settings.battery_voltage, 1.0f, 12.0f, 1000.0f, "V");
         y += 24;
-        FloatField(app, x, y, "Vin min:", &g_vinmin, &app->sim_settings.mppt_vin_min, 1.0f, 0.0f, 500.0f, "V");
+        FloatField(app, x, y, "Vin min:", &g_vinmin, &app->sim_settings.mppt_vin_min, 1.0f, 0.0f, 500.0f, "V MPPT input");
         y += 24;
         if (app->sim_settings.mppt_type == MPPT_TPEE) {
             float vb = app->sim_settings.battery_voltage;

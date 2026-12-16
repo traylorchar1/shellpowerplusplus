@@ -374,6 +374,7 @@ typedef struct {
     DiodeOptSettings diode_opt;
     char diode_opt_report[2048];
     bool sim_show_advanced;    // Sim tab: show the advanced settings and the single-instant/day tools
+    bool layout_needs_mesh;    // project loaded without a bundled mesh: the next mesh load keeps its cells
 
     // Snap settings
     SnapSettings snap;
@@ -554,6 +555,12 @@ float StringWiringResistance(AppState *app, const CellString *str, float *out_ju
 // resistance wire_r[s], MPPT) plus unwired cells, for a per-cell irradiance array
 // indexed like app->cells, at air temperature ambient_c (cell temperature via NOCT).
 // Adds diode losses (W) and raises *hotspot_w if larger.
+// The sims drive the car with its nose along -Z (heading 0 = nose north). True when
+// the loaded body is longer along X than along Z, i.e. it would be simulated sideways.
+bool CarLooksSideways(AppState *app);
+// MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
+// Returns the string's estimated Vmp (V) when so, else 0.
+float MpptVinMinTooHigh(AppState *app);
 float SimAllStringsNetPower(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
                             float *diode_cond_w, float *diode_leak_w, float *hotspot_w);
 
