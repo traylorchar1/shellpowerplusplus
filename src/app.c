@@ -351,26 +351,24 @@ static int SolveStringPhysical(AppState *app, const CellString *str, const float
     return n;
 }
 
-bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b) {
+float ShortEdgeGapMm(AppState *app, const SolarCell *a, const SolarCell *b) {
     SolarCell *ca = (SolarCell *)a, *cb = (SolarCell *)b;
     Vector3 ta = CellGetWorldTangent(app, ca), tb = CellGetWorldTangent(app, cb);
-    if (fabsf(Vector3DotProduct(ta, tb)) < 0.9f) return false; // one is turned 90 deg
+    if (fabsf(Vector3DotProduct(ta, tb)) < 0.9f) return 1e9f; // one is turned 90 deg
     Vector3 n = CellGetWorldNormal(app, ca);
     Vector3 d = Vector3Subtract(CellGetWorldPosition(app, cb), CellGetWorldPosition(app, ca));
     d = Vector3Subtract(d, Vector3Scale(n, Vector3DotProduct(d, n))); // ignore curvature height
     Vector3 side = Vector3Normalize(Vector3CrossProduct(n, ta));
     float along = fabsf(Vector3DotProduct(d, ta)), across = fabsf(Vector3DotProduct(d, side));
     float W = app->cell.width, H = app->cell.height;
-    float gap = fmaxf(app->snap.cell_gap, app->snap.cell_gap_v);
-    float slack = fmaxf(0.01f, 0.05f * W); // tolerate a few mm of spacing / curvature
-    return along > 0.9f * W && along < W + gap + slack && across < 0.3f * H;
+    if (across > 0.3f * H || along < 0.5f * W) return 1e9f; // side by side or offset: short edges don't face
+    return (along - W) * 1000.0f;
 }
 
-// Cell index at a given series position of a string, or -1
-static int CellAtOrder(AppState *app, int string_id, int order) {
-    for (int c = 0; c < app->cell_count; c++)
-        if (app->cells[c].string_id == string_id && app->cells[c].order_in_string == order) return c;
-    return -1;
+bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b) {
+    float tol = app->diode_opt.touch_gap_mm > 0 ? app->diode_opt.touch_gap_mm : 2.5f;
+    float g = ShortEdgeGapMm(app, a, b);
+    return g >= -1.0f && g <= tol; // -1 mm: rounding / slight overlap on curved surfaces
 }
 
 bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
@@ -393,25 +391,21 @@ bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, 
     int last = -1;
     for (int c = 0; c < app->cell_count; c++)
         if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
-    // Terminal before the first cell: string end, or a short-end joint with the previous cell
-    if (oa > 0) {
-        int p = CellAtOrder(app, sid, oa - 1), q = CellAtOrder(app, sid, oa);
-        if (p < 0 || q < 0 || !CellsShortEndAdjacent(app, &app->cells[p], &app->cells[q])) {
-            if (why)
-                snprintf(why, why_len, "Diode start: cells %d-%d meet on their long sides, not short ends", oa, oa + 1);
-            return false;
-        }
+    if (oa == 0 || ob == last) return true; // one diode lead goes to the string's lead
+    if (oa == ob) {
+        if (why) snprintf(why, why_len, "A diode must connect two different cells (or a string end)");
+        return false;
     }
-    if (ob < last) {
-        int p = CellAtOrder(app, sid, ob), q = CellAtOrder(app, sid, ob + 1);
-        if (p < 0 || q < 0 || !CellsShortEndAdjacent(app, &app->cells[p], &app->cells[q])) {
-            if (why)
-                snprintf(why, why_len, "Diode end: cells %d-%d meet on their long sides, not short ends", ob + 1,
-                         ob + 2);
-            return false;
-        }
+    float g = ShortEdgeGapMm(app, &app->cells[ia], &app->cells[ib]);
+    if (CellsShortEndAdjacent(app, &app->cells[ia], &app->cells[ib])) return true;
+    if (why) {
+        if (g > 1e8f)
+            snprintf(why, why_len, "cells #%d and #%d don't meet short edge to short edge", oa + 1, ob + 1);
+        else
+            snprintf(why, why_len, "cells #%d and #%d short edges are %.1f mm apart (max %.1f mm)", oa + 1, ob + 1, g,
+                     app->diode_opt.touch_gap_mm);
     }
-    return true;
+    return false;
 }
 
 bool CarLooksSideways(AppState *app) {
@@ -647,6 +641,7 @@ void AppInit(AppState *app) {
     RouteSimDefaults(&app->route_settings);
     app->diode_opt.max_diodes = MAX_BYPASS_DIODES;
     app->diode_opt.min_gain_wh = 0.5f; // Wh over the race: below this a diode's gain is model noise
+    app->diode_opt.touch_gap_mm = 2.5f; // short edges within 2.5 mm count as touching
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
     app->sim_settings.rev_rsh = 20.0f; // cell sheet minimum; placeholder until reverse I-V is measured
     app->sim_settings.rev_vbr = 15.0f; // generic c-Si placeholder
@@ -1502,43 +1497,23 @@ void ClearAllBypassDiodes(AppState *app) {
     SetStatus(app, "Cleared all bypass diodes");
 }
 
-static SolarCell *FindCellByOrder(AppState *app, int string_id, int order) {
-    if (order < 0)
-        return NULL;
-    for (int c = 0; c < app->cell_count; c++) {
-        if (app->cells[c].string_id == string_id && app->cells[c].order_in_string == order)
-            return &app->cells[c];
-    }
-    return NULL;
-}
-
-// The electrical junction the diode terminal attaches to: between `cell` and its
-// string neighbor, or just past the cell's outer edge at a string end. This makes
-// the drawn arc span the bypassed segment INCLUSIVE of both endpoint cells.
-static Vector3 BypassJunctionPoint(AppState *app, SolarCell *cell, SolarCell *neighbor, SolarCell *other_side) {
-    Vector3 pos = CellGetWorldPosition(app, cell);
-    if (neighbor) {
-        return Vector3Scale(Vector3Add(pos, CellGetWorldPosition(app, neighbor)), 0.5f);
-    }
-    // String terminal: step just past the cell's outer edge, away from the string
-    Vector3 normal = CellGetWorldNormal(app, cell);
-    Vector3 right = CellGetWorldTangent(app, cell);
-    Vector3 dir = right;
-    if (other_side) {
-        dir = Vector3Subtract(pos, CellGetWorldPosition(app, other_side));
-        dir = Vector3Subtract(dir, Vector3Scale(normal, Vector3DotProduct(dir, normal)));
-        if (Vector3Length(dir) > 0.0001f)
-            dir = Vector3Normalize(dir);
-        else
-            dir = right;
-    }
-    Vector3 forward = Vector3CrossProduct(normal, right);
-    float edge = 0.5f * (fabsf(Vector3DotProduct(dir, right)) * app->cell.width +
-                         fabsf(Vector3DotProduct(dir, forward)) * app->cell.height);
-    return Vector3Add(pos, Vector3Scale(dir, edge));
-}
-
 void DrawBypassDiodes(AppState *app) {
+    // Placing a diode by hand: mark the cells the second click may pick
+    if (app->placing_bypass_diode && app->bypass_diode_start_cell >= 0) {
+        SolarCell *st = NULL;
+        for (int c = 0; c < app->cell_count; c++)
+            if (app->cells[c].id == app->bypass_diode_start_cell) st = &app->cells[c];
+        if (st && st->string_id >= 0) {
+            for (int c = 0; c < app->cell_count; c++) {
+                SolarCell *o = &app->cells[c];
+                if (o == st || o->string_id != st->string_id) continue;
+                if (!DiodeSegmentOnShortEnds(app, st->id, o->id, NULL, 0)) continue;
+                Vector3 pos = Vector3Add(CellGetWorldPosition(app, o),
+                                         Vector3Scale(CellGetWorldNormal(app, o), CELL_SURFACE_OFFSET + 0.01f));
+                DrawSphere(pos, 0.012f, GOLD);
+            }
+        }
+    }
     for (int d = 0; d < app->bypass_diode_count; d++) {
         BypassDiode *diode = &app->bypass_diodes[d];
 
@@ -1553,15 +1528,12 @@ void DrawBypassDiodes(AppState *app) {
         if (!sc || !ec)
             continue;
 
-        // Diode terminals sit on the junctions BETWEEN cells: cathode at the +
-        // junction before the segment's first cell, anode at the - junction after
-        // its last cell - the segment is inclusive of both endpoint cells.
-        SolarCell *pred = FindCellByOrder(app, diode->string_id, sc->order_in_string - 1);
-        SolarCell *succ = FindCellByOrder(app, diode->string_id, ec->order_in_string + 1);
+        // The diode joins the two cells it connects (their touching short edges); a
+        // diode to a string end runs to that end of the string (its lead).
         Vector3 startNormal = CellGetWorldNormal(app, sc);
         Vector3 endNormal = CellGetWorldNormal(app, ec);
-        Vector3 startPos = BypassJunctionPoint(app, sc, pred, FindCellByOrder(app, diode->string_id, sc->order_in_string + 1));
-        Vector3 endPos = BypassJunctionPoint(app, ec, succ, FindCellByOrder(app, diode->string_id, ec->order_in_string - 1));
+        Vector3 startPos = CellGetWorldPosition(app, sc);
+        Vector3 endPos = CellGetWorldPosition(app, ec);
 
         // Offset positions above the cells
         float scale = app->bypass_marker_scale;
@@ -4068,7 +4040,8 @@ bool SaveProject(AppState *app, const char *path) {
         if (app->route_path[0]) fprintf(f, "ROUTEPATH %s\n", app->route_path);
         if (app->route_log_path[0]) fprintf(f, "ROUTELOG %d %s\n", rs->use_log ? 1 : 0, app->route_log_path);
         fprintf(f, "ROUTEMODE %d %d %.1f\n", rs->use_log ? 1 : 0, rs->use_weather ? 1 : 0, rs->step_min);
-        fprintf(f, "DIODEOPT2 %d %.3f\n", app->diode_opt.max_diodes, app->diode_opt.min_gain_wh);
+        fprintf(f, "DIODEOPT2 %d %.3f %.2f\n", app->diode_opt.max_diodes, app->diode_opt.min_gain_wh,
+                app->diode_opt.touch_gap_mm);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4142,6 +4115,7 @@ bool LoadProject(AppState *app, const char *path) {
     LoadRouteLogCSV(app, NULL);
     app->diode_opt.max_diodes = MAX_BYPASS_DIODES;
     app->diode_opt.min_gain_wh = 0.5f;
+    app->diode_opt.touch_gap_mm = 2.5f;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4251,7 +4225,8 @@ bool LoadProject(AppState *app, const char *path) {
             // Older files: budget only (their 2 Wh minimum gain stopped the optimiser too early)
             sscanf(line + 9, "%d", &app->diode_opt.max_diodes);
         } else if (strncmp(line, "DIODEOPT2 ", 10) == 0) {
-            sscanf(line + 10, "%d %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh);
+            sscanf(line + 10, "%d %f %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh,
+                   &app->diode_opt.touch_gap_mm);
         } else if (strncmp(line, "ROUTEMODE ", 10) == 0) {
             int ul = 1, uw = 1;
             float step = app->route_settings.step_min;

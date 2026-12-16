@@ -282,6 +282,7 @@ typedef float (*RouteStepSink)(void *user, const float *poa_by_cell, float ambie
 typedef struct {
     int max_diodes;          // total budget across all strings (<= MAX_BYPASS_DIODES)
     float min_gain_wh;       // stop when the next diode adds less race energy than this (Wh over the race, default 0.5)
+    float touch_gap_mm;      // short edges this close (or closer) count as touching (default 2.5 mm)
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -558,11 +559,16 @@ float StringWiringResistance(AppState *app, const CellString *str, float *out_ju
 // The sims drive the car with its nose along -Z (heading 0 = nose north). True when
 // the loaded body is longer along X than along Z, i.e. it would be simulated sideways.
 bool CarLooksSideways(AppState *app);
-// Bypass diode terminals may only sit where two cells meet short end to short end:
-// the cells are in line along their width (long) axis, one width + gap apart.
+// Gap (mm) between two cells' facing short edges when they sit in line along their
+// width (long) axis with those edges overlapping; 1e9 when they don't (side by side,
+// turned 90 deg, or offset sideways).
+float ShortEdgeGapMm(AppState *app, const SolarCell *a, const SolarCell *b);
+// Short edges touching: in line and gap <= diode_opt.touch_gap_mm
 bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b);
-// True if a diode from start_cell_id to end_cell_id (same string, either order) has both
-// terminals on short-end junctions (or on the string's ends). On failure writes why to why.
+// A bypass diode may only connect two cells of one string whose short edges touch;
+// the cells between them in the string are what it bypasses. Exception: a diode on a
+// string end connects to the string's lead, so its other cell can be any cell.
+// On failure writes why to why.
 bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
