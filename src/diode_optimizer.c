@@ -10,7 +10,7 @@
 //    the largest race-energy gain, anywhere allowed - including inside an existing diode
 //    (nested) - until nothing gains diode_opt.min_gain_wh or the budget is used. Each
 //    diode joins two cells in one row or column of the array, within the length limit
-//    (CellsDiodePair), or runs to a string end, and spans no more cells than its
+//    (CellsDiodePair), string ends included, and spans no more cells than its
 //    reverse-voltage rating allows. Strings
 //    are coupled only through the shared budget (each has its own MPPT).
 // 4. Clean-up: remove diodes that later ones made useless, then fill again.
@@ -154,14 +154,15 @@ static void AddD(const StrOpt *so, int t, int i, float sign, float *acc) {
 
 static bool Inside(int a, int b, int A, int B) { return a >= A && b <= B; } // [a,b] within [A,B]
 
-// A diode may join cells p and q when they share a row or column (CellsDiodePair), or run to a
-// string end (its lead). Never the whole string, never more cells than the reverse rating.
+// A diode may join cells p and q when they share a row or column within the length limit
+// (CellsDiodePair) - string ends included, so no diagonal diodes - or cover a string's end
+// cell alone. Never the whole string, never more cells than the reverse rating.
 static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
     if (q < p) return false;
     if (q - p + 1 > oc->max_seg) return false;
     if (p == 0 && q == so->n - 1) return false;
-    if (p == 0 || q == so->n - 1) return true;
-    return q > p && so->touch[(size_t)p * so->n + q];
+    if (p == q) return p == 0 || q == so->n - 1;
+    return so->touch[(size_t)p * so->n + q];
 }
 
 // [p,q] can join the set: no partial overlap and not already there. Returns its parent.
@@ -630,11 +631,10 @@ void RunDiodeOptimizer(AppState *app) {
         REP("\n");
     }
     if (app->diode_opt.max_len_m > 0)
-        REP("Each diode joins two cells in one row or column (within %.0f mm), at most %.2f m apart, or a string "
-            "end:\n",
+        REP("Each diode joins two cells in one row or column (within %.0f mm), at most %.2f m apart:\n",
             app->diode_opt.line_tol_mm, app->diode_opt.max_len_m);
     else
-        REP("Each diode joins two cells in one row or column (within %.0f mm), any length, or a string end:\n",
+        REP("Each diode joins two cells in one row or column (within %.0f mm), any length:\n",
             app->diode_opt.line_tol_mm);
     for (int i = 0; i < ns; i++) {
         int d = so[i].niv;

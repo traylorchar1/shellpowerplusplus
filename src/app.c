@@ -390,11 +390,12 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
     int last = -1;
     for (int c = 0; c < app->cell_count; c++)
         if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
-    if (oa == 0 || ob == last) return true; // one diode lead goes to the string's lead
     if (oa == ob) {
-        if (why) snprintf(why, why_len, "A diode must connect two different cells (or a string end)");
+        if (oa == 0 || ob == last) return true; // across the end cell alone: string lead to its far side
+        if (why) snprintf(why, why_len, "A diode must connect two different cells (or cover a string's end cell)");
         return false;
     }
+    // Diodes to a string end follow the same row/column and length rules (no diagonals)
     if (CellsDiodePair(app, &app->cells[ia], &app->cells[ib])) return true;
     if (why) {
         float len;
@@ -1551,8 +1552,7 @@ void DrawBypassDiodes(AppState *app) {
         if (!sc || !ec)
             continue;
 
-        // The diode joins the two cells it connects (same row or column); a
-        // diode to a string end runs to that end of the string (its lead).
+        // The diode joins the two cells it connects (same row or column, string ends included)
         Vector3 startNormal = CellGetWorldNormal(app, sc);
         Vector3 endNormal = CellGetWorldNormal(app, ec);
         Vector3 startPos = CellGetWorldPosition(app, sc);

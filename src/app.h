@@ -579,8 +579,8 @@ float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, fl
 bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b);
 // A bypass diode may only connect two cells of one string that lie in the same row or
 // column of the array (CellsDiodePair); the cells between them in the string are what
-// it bypasses. Exception: a diode on a string end connects to the string's lead, so its
-// other cell can be any cell. On failure writes why to why.
+// it bypasses. Diodes to a string end follow the same rule; the only extra case is a
+// diode across a string's end cell alone. On failure writes why to why.
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
