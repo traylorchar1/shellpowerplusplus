@@ -272,6 +272,12 @@ typedef struct {
     bool used_plan;                   // followed a race plan (built-in or loaded)
     bool used_weather;                // irradiance/temperature from the weather data
     float peak_w;                     // highest net power seen in one step
+    // Shading vs bypass over the race, in cell-hours of sunlit steps (wired cells only).
+    // Shaded = no direct sun on the cell (car body in the way, or sun behind the cell).
+    // Bypassed = the cell sits inside a diode that conducts at the string's operating point.
+    float shade_byp_h, shade_nobyp_h, lit_byp_h, lit_nobyp_h;
+    float shade_nocover_h; // part of shade_nobyp_h: no diode spans the cell at all
+    int stat_cells;        // wired cells counted
 } RouteSimResults;
 
 // Receives each route step's per-cell irradiance (W/m2, indexed like app->cells),
@@ -577,6 +583,9 @@ bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, 
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
 float MpptVinMinTooHigh(AppState *app);
+// As SimAllStringsNetPower; also sets cell_bypassed[c] (indexed like app->cells) when non-NULL
+float SimAllStringsNetPowerEx(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
+                              float *diode_cond_w, float *diode_leak_w, float *hotspot_w, bool *cell_bypassed);
 float SimAllStringsNetPower(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
                             float *diode_cond_w, float *diode_leak_w, float *hotspot_w);
 

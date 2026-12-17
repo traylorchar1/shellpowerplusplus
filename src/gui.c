@@ -1320,6 +1320,24 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         if (rr->has_ref && l < (int)sizeof(b))
             snprintf(b + l, sizeof(b) - l, "Plan's own solar estimate: %.0f Wh\n", rr->ref_total_wh);
         InfoText(x, &y, w, b);
+
+        // Shading vs bypass, share of time over all wired cells and sunlit steps
+        float sh = rr->shade_byp_h + rr->shade_nobyp_h, lit = rr->lit_byp_h + rr->lit_nobyp_h;
+        if (sh + lit > 0) {
+            SectionHeader(x, &y, w, "SHADE VS BYPASS");
+            char s[512];
+            int k = snprintf(s, sizeof(s), "%d wired cells, sunlit time.\nShaded %.1f%% of the time:\n", rr->stat_cells,
+                             100.0f * sh / (sh + lit));
+            if (sh > 0)
+                k += snprintf(s + k, sizeof(s) - k,
+                              " bypassed      %5.1f%%\n not bypassed  %5.1f%%\n   (no diode on cell %.1f%%)\n",
+                              100.0f * rr->shade_byp_h / sh, 100.0f * rr->shade_nobyp_h / sh,
+                              100.0f * rr->shade_nocover_h / sh);
+            if (lit > 0 && k < (int)sizeof(s))
+                snprintf(s + k, sizeof(s) - k, "Not shaded:\n bypassed      %5.1f%%\n not bypassed  %5.1f%%\n",
+                         100.0f * rr->lit_byp_h / lit, 100.0f * rr->lit_nobyp_h / lit);
+            InfoText(x, &y, w, s);
+        }
     }
     if (app->diode_opt_report[0]) {
         SectionHeader(x, &y, w, "DIODE OPTIMISER");

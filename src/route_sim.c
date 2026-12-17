@@ -402,6 +402,10 @@ typedef struct {
     float peak_w;
     RouteStepSink sink; // optional: receives each step's irradiance instead of the power model
     void *sink_user;
+    bool *shaded;   // per cell, this step: no direct sun
+    bool *bypassed; // per cell, this step: inside a conducting diode
+    bool *covered;  // per cell: some diode spans it
+    double sh_b, sh_nb, sh_nc, lit_b, lit_nb; // cell-hours (see RouteSimResults)
 } StepCtx;
 
 // Sun altitude (deg) at a place and clock time
@@ -465,6 +469,7 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
             RayCollision hit = VehicleRaycast(app, ray);
             shaded = (hit.hit && hit.distance > 0.02f);
         }
+        if (ctx->shaded) ctx->shaded[c] = shaded;
         float up = -n.x * sinf(roll) + n.y * cosf(roll); // sky view of the (tilted) cell
         if (up > 1) up = 1;
         if (up < -1) up = -1;
@@ -479,6 +484,27 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
     return alt;
 }
 
+// covered[c] = some bypass diode (segment or per-cell flag) spans cell c
+static void MarkDiodeCoverage(AppState *app, bool *covered) {
+    for (int c = 0; c < app->cell_count; c++)
+        covered[c] = app->cells[c].string_id >= 0 && app->cells[c].has_bypass_diode;
+    for (int d = 0; d < app->bypass_diode_count; d++) {
+        BypassDiode *bd = &app->bypass_diodes[d];
+        int so = -1, eo = -1;
+        for (int c = 0; c < app->cell_count; c++) {
+            if (app->cells[c].id == bd->start_cell_id) so = app->cells[c].order_in_string;
+            if (app->cells[c].id == bd->end_cell_id) eo = app->cells[c].order_in_string;
+        }
+        if (so < 0 || eo < 0) continue;
+        int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
+        for (int c = 0; c < app->cell_count; c++) {
+            SolarCell *cl = &app->cells[c];
+            if (cl->string_id == bd->string_id && cl->order_in_string >= lo && cl->order_in_string <= hi)
+                covered[c] = true;
+        }
+    }
+}
+
 // Net power (W) at one instant; diode losses are added to ctx weighted by step_h.
 // With a sink (optimiser), the sink sees the irradiance and returns the power instead.
 static float StepNetPower(AppState *app, StepCtx *ctx, float lat, float lon, int y, int m, int d, float hour,
@@ -486,7 +512,20 @@ static float StepNetPower(AppState *app, StepCtx *ctx, float lat, float lon, int
     if (StepIrradiance(app, ctx, lat, lon, y, m, d, hour, heading, tilt_max_deg) <= 0) return 0;
     if (ctx->sink) return ctx->sink(ctx->sink_user, ctx->poa, ctx->ambient, step_h);
     float cond = 0, leak = 0;
-    float p = SimAllStringsNetPower(app, ctx->poa, ctx->ambient, ctx->wire_r, &cond, &leak, &ctx->hotspot_w);
+    float p = SimAllStringsNetPowerEx(app, ctx->poa, ctx->ambient, ctx->wire_r, &cond, &leak, &ctx->hotspot_w,
+                                      ctx->bypassed);
+    if (ctx->shaded && ctx->bypassed) {
+        for (int c = 0; c < app->cell_count; c++) {
+            if (app->cells[c].string_id < 0) continue;
+            bool sh = ctx->shaded[c], by = ctx->bypassed[c];
+            if (sh && by) ctx->sh_b += step_h;
+            else if (sh) {
+                ctx->sh_nb += step_h;
+                if (!ctx->covered[c]) ctx->sh_nc += step_h;
+            } else if (by) ctx->lit_b += step_h;
+            else ctx->lit_nb += step_h;
+        }
+    }
     ctx->diode_cond_wh += cond * step_h;
     ctx->diode_leak_wh += leak * step_h;
     if (p > ctx->peak_w) ctx->peak_w = p;
@@ -607,6 +646,11 @@ bool RouteSimCore(AppState *app, bool use_profile, float const_kmh, RouteSimResu
     ctx.sink_user = sink_user;
     for (int s = 0; s < app->string_count; s++)
         ctx.wire_r[s] = StringWiringResistance(app, &app->strings[s], NULL);
+    int ncell = app->cell_count > 0 ? app->cell_count : 1;
+    ctx.shaded = (bool *)calloc(ncell, sizeof(bool));
+    ctx.bypassed = (bool *)calloc(ncell, sizeof(bool));
+    ctx.covered = (bool *)calloc(ncell, sizeof(bool));
+    MarkDiodeCoverage(app, ctx.covered);
 
     bool ok;
     if (rs->use_log && !use_profile && const_kmh <= 0) {
@@ -712,8 +756,19 @@ bool RouteSimCore(AppState *app, bool use_profile, float const_kmh, RouteSimResu
     out->diode_leak_wh = ctx.diode_leak_wh;
     out->used_weather = ctx.any_weather && !ctx.any_fallback;
     out->peak_w = ctx.peak_w;
+    out->shade_byp_h = (float)ctx.sh_b;
+    out->shade_nobyp_h = (float)ctx.sh_nb;
+    out->shade_nocover_h = (float)ctx.sh_nc;
+    out->lit_byp_h = (float)ctx.lit_b;
+    out->lit_nobyp_h = (float)ctx.lit_nb;
+    out->stat_cells = 0;
+    for (int c = 0; c < app->cell_count; c++)
+        if (app->cells[c].string_id >= 0) out->stat_cells++;
     out->valid = ok;
 
+    free(ctx.shaded);
+    free(ctx.bypassed);
+    free(ctx.covered);
     free(ctx.poa);
     free(ctx.wire_r);
     return ok;

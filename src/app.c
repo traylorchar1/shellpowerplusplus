@@ -434,14 +434,23 @@ float MpptVinMinTooHigh(AppState *app) {
 
 float SimAllStringsNetPower(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
                             float *diode_cond_w, float *diode_leak_w, float *hotspot_w) {
+    return SimAllStringsNetPowerEx(app, poa_by_cell, ambient_c, wire_r, diode_cond_w, diode_leak_w, hotspot_w, NULL);
+}
+
+float SimAllStringsNetPowerEx(AppState *app, const float *poa_by_cell, float ambient_c, const float *wire_r,
+                              float *diode_cond_w, float *diode_leak_w, float *hotspot_w, bool *cell_bypassed) {
     float net = 0;
+    if (cell_bypassed) memset(cell_bypassed, 0, sizeof(bool) * (size_t)app->cell_count);
     static BypassDetail detail;
     int cell_indices[MAX_CELLS_PER_STRING];
     for (int s = 0; s < app->string_count; s++) {
         CellString *str = &app->strings[s];
         if (str->cell_count == 0) continue;
         StringSimResult r;
-        SolveStringPhysical(app, str, poa_by_cell, ambient_c, &r, &detail, cell_indices);
+        int nc = SolveStringPhysical(app, str, poa_by_cell, ambient_c, &r, &detail, cell_indices);
+        if (cell_bypassed)
+            for (int i = 0; i < nc && i < BYPASS_MAX_CELLS; i++)
+                cell_bypassed[cell_indices[i]] = detail.cell_bypassed[i];
         if (wire_r) StringSim_ApplySeriesResistance(&r, wire_r[s]);
         net += MpptNetPower(app->sim_settings.mppt_type, app->sim_settings.battery_voltage,
                             app->sim_settings.mppt_vin_min, &r.iv_trace, NULL, NULL, NULL);

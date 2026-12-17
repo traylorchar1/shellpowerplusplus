@@ -70,6 +70,7 @@ Under **Show advanced settings → RACE SCENARIO**:
 - **Constant speed**: drive at one speed with the plan's control stops; **Compare 70/80/90 km/h + plan** runs all of them.
 - **Load route CSV**: one `lat,lon` line per point, Darwin to Adelaide. **Built-in route** switches back.
 - Shadow checks use a fast mesh search (a bounding volume hierarchy), so even very detailed car meshes (hundreds of thousands of triangles) load in about a second and the shading trace is near-instant. All objects in an OBJ cast shadows, not just the first.
+- **Shade vs bypass** (shown after Route power): of the time cells spend shaded, how much of it they are bypassed by a conducting diode vs not (and how much of that is cells with no diode at all); and of the unshaded time, how much is bypassed vs not. "Shaded" means no direct sun on the cell; times are summed over all wired cells and sunlit steps.
 - **Step**: simulation time step, 10 min by default. 60 min runs about 3× faster for quick comparisons, within about 1% on race energy.
 - **NASA clear-sky weather** off: use the simple clear-sky model with the `Irrad.` and `Ambient` values instead.
 
