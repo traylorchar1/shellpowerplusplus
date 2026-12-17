@@ -1440,6 +1440,14 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     y += 24;
     FloatField(app, x, y, "Max length:", &g_maxlen, &app->diode_opt.max_len_m, 0.1f, 0.0f, 10.0f, "m (0 = no limit)");
     y += 24;
+    // Diode leads one cell may carry (each diode has a lead on its two end cells)
+    static bool leadsEdit = false;
+    GuiLabel((Rectangle) {x, y, 75, 20}, "Leads/cell:");
+    if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.max_leads_per_cell, 0, 20, leadsEdit))
+        leadsEdit = !leadsEdit;
+    if (leadsEdit) app->gui_text_editing = true;
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "(0 = no limit)");
+    y += 24;
     static FloatFieldState g_wire_r, g_wire_lead;
     FloatField(app, x, y, "Wire R:", &g_wire_r, &app->sim_settings.wire_mohm_per_m, 1.0f, 0.0f, 1000.0f, "mOhm/m");
     y += 24;

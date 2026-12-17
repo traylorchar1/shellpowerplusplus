@@ -291,6 +291,8 @@ typedef struct {
     float touch_gap_mm;      // unused (old short-edge rule); still read from DIODEOPT2 lines
     float line_tol_mm;       // diode ends count as one row/column if this close to its line (default 10 mm)
     float max_len_m;         // longest diode, centre to centre of its two cells (m); 0 = no limit (default)
+    int max_leads_per_cell;  // diode leads one cell may carry (a diode has a lead on each end cell; one
+                             // across a single cell puts both on it); 0 = no limit (default)
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -582,6 +584,8 @@ bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b);
 // it bypasses. Diodes to a string end follow the same rule; the only extra case is a
 // diode across a string's end cell alone. On failure writes why to why.
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
+// Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
+int DiodeLeadsOnCell(AppState *app, int cell_id);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
 float MpptVinMinTooHigh(AppState *app);

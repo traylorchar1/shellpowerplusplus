@@ -101,6 +101,7 @@ typedef struct {
     float fixed_vf;
     const float *w;
     int max_seg;
+    int max_leads; // diode leads per cell, 0 = no limit
 } OptCtx;
 
 static float StepNet(const OptCtx *oc, const StrOpt *so, int t, const float *V) {
@@ -163,6 +164,19 @@ static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
     if (p == 0 && q == so->n - 1) return false;
     if (p == q) return p == 0 || q == so->n - 1;
     return so->touch[(size_t)p * so->n + q];
+}
+
+// Adding [p,q] keeps every cell within the diode-lead limit. Each diode puts one lead on
+// its first and one on its last cell (both on the cell when it spans one cell).
+static bool LeadsFit(const OptCtx *oc, const StrOpt *so, int p, int q) {
+    if (oc->max_leads <= 0) return true;
+    int np = (p == q) ? 2 : 1, nq = (p == q) ? 0 : 1;
+    for (int i = 0; i < so->niv; i++) {
+        const Iv *v = &so->iv[i];
+        np += (v->a == p) + (v->b == p);
+        if (p != q) nq += (v->a == q) + (v->b == q);
+    }
+    return np <= oc->max_leads && nq <= oc->max_leads;
 }
 
 // [p,q] can join the set: no partial overlap and not already there. Returns its parent.
@@ -312,7 +326,7 @@ static void BestInsert(const OptCtx *oc, StrOpt *so) {
     for (int p = 0; p < so->n; p++)
         for (int q = p; q < so->n; q++) {
             int par;
-            if (!DiodeAllowed(oc, so, p, q) || !FitsSet(so, p, q, &par)) continue;
+            if (!DiodeAllowed(oc, so, p, q) || !LeadsFit(oc, so, p, q) || !FitsSet(so, p, q, &par)) continue;
             float g = InsertEnergy(oc, so, p, q, par) - so->energy;
             if (g > so->cand_gain) so->cand_gain = g, so->cand_p = p, so->cand_q = q;
         }
@@ -401,7 +415,7 @@ void RunDiodeOptimizer(AppState *app) {
     float voc_cold = preset->voc * (1.0f + 0.0027f * 15.0f);
     int max_seg = dm->vr_max < 1e6f ? (int)floorf(dm->vr_max / voc_cold) : 100000;
     if (max_seg < 1) max_seg = 1;
-    OptCtx oc = {app, dm, app->cell.bypass_v_drop, cache.w, max_seg};
+    OptCtx oc = {app, dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell};
 
     // 2. Per-string caches (cells in series order, whatever gaps the order numbers have)
     StrOpt *so = (StrOpt *)calloc(app->string_count, sizeof(StrOpt));
@@ -636,6 +650,7 @@ void RunDiodeOptimizer(AppState *app) {
     else
         REP("Each diode joins two cells in one row or column (within %.0f mm), any length:\n",
             app->diode_opt.line_tol_mm);
+    if (oc.max_leads > 0) REP("At most %d diode leads per cell\n", oc.max_leads);
     for (int i = 0; i < ns; i++) {
         int d = so[i].niv;
         if (d) REP("S%d (%d cells, %d allowed pairs): %d diodes, %+.0f Wh\n", app->strings[so[i].sid].id, so[i].n,
