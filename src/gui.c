@@ -1434,9 +1434,11 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Min gain:", &g_mingain, &app->diode_opt.min_gain_wh, 1.0f, 0.0f, 1000.0f, "Wh per diode");
     y += 24;
-    // A diode may only join two cells whose short edges are this close
-    static FloatFieldState g_touch;
-    FloatField(app, x, y, "Touch gap:", &g_touch, &app->diode_opt.touch_gap_mm, 1.0f, 0.0f, 50.0f, "mm (diode ends)");
+    // A diode may only join two cells in one row or column, up to a length limit
+    static FloatFieldState g_linetol, g_maxlen;
+    FloatField(app, x, y, "Line tol.:", &g_linetol, &app->diode_opt.line_tol_mm, 1.0f, 0.0f, 200.0f, "mm off row/col");
+    y += 24;
+    FloatField(app, x, y, "Max length:", &g_maxlen, &app->diode_opt.max_len_m, 0.1f, 0.0f, 10.0f, "m (0 = no limit)");
     y += 24;
     static FloatFieldState g_wire_r, g_wire_lead;
     FloatField(app, x, y, "Wire R:", &g_wire_r, &app->sim_settings.wire_mohm_per_m, 1.0f, 0.0f, 1000.0f, "mOhm/m");

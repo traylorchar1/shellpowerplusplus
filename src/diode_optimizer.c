@@ -9,8 +9,9 @@
 // 3. Greedy: every string starts with no diodes. Each step adds the single diode with
 //    the largest race-energy gain, anywhere allowed - including inside an existing diode
 //    (nested) - until nothing gains diode_opt.min_gain_wh or the budget is used. Each
-//    diode joins two cells whose short edges touch (CellsShortEndAdjacent) or runs to a
-//    string end, and spans no more cells than its reverse-voltage rating allows. Strings
+//    diode joins two cells in one row or column of the array, within the length limit
+//    (CellsDiodePair), or runs to a string end, and spans no more cells than its
+//    reverse-voltage rating allows. Strings
 //    are coupled only through the shared budget (each has its own MPPT).
 // 4. Clean-up: remove diodes that later ones made useless, then fill again.
 // Energies use the same physics as the route sim (bypass_model.c, wiring resistance,
@@ -84,7 +85,7 @@ typedef struct {
     float energy; // current race energy of this string (Wh)
     float e_none; // with no diodes
     float sun_min, sun_max;
-    unsigned char *touch; // n x n: cells p and q touch short edge to short edge
+    unsigned char *touch; // n x n: a diode may join cells p and q (CellsDiodePair)
     int n_pairs;
     Iv iv[OPT_MAX_IV];
     int niv;
@@ -153,7 +154,7 @@ static void AddD(const StrOpt *so, int t, int i, float sign, float *acc) {
 
 static bool Inside(int a, int b, int A, int B) { return a >= A && b <= B; } // [a,b] within [A,B]
 
-// A diode may join cells p and q when they touch short edge to short edge, or run to a
+// A diode may join cells p and q when they share a row or column (CellsDiodePair), or run to a
 // string end (its lead). Never the whole string, never more cells than the reverse rating.
 static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
     if (q < p) return false;
@@ -424,7 +425,7 @@ void RunDiodeOptimizer(AppState *app) {
         if (o->touch && o->cell) {
             for (int p = 0; p < n; p++)
                 for (int q = p + 1; q < n; q++)
-                    if (CellsShortEndAdjacent(app, &app->cells[o->cell[p]], &app->cells[o->cell[q]])) {
+                    if (CellsDiodePair(app, &app->cells[o->cell[p]], &app->cells[o->cell[q]])) {
                         o->touch[(size_t)p * n + q] = o->touch[(size_t)q * n + p] = 1;
                         o->n_pairs++;
                     }
@@ -628,13 +629,18 @@ void RunDiodeOptimizer(AppState *app) {
         if (last_printed != nc - 1) REP(" %d:%+.0f", curve_n[nc - 1], curve_e[nc - 1] - e0);
         REP("\n");
     }
-    REP("Each diode joins two cells whose short edges touch (within %.1f mm) or a string end:\n",
-        app->diode_opt.touch_gap_mm);
+    if (app->diode_opt.max_len_m > 0)
+        REP("Each diode joins two cells in one row or column (within %.0f mm), at most %.2f m apart, or a string "
+            "end:\n",
+            app->diode_opt.line_tol_mm, app->diode_opt.max_len_m);
+    else
+        REP("Each diode joins two cells in one row or column (within %.0f mm), any length, or a string end:\n",
+            app->diode_opt.line_tol_mm);
     for (int i = 0; i < ns; i++) {
         int d = so[i].niv;
-        if (d) REP("S%d (%d cells, %d touching pairs): %d diodes, %+.0f Wh\n", app->strings[so[i].sid].id, so[i].n,
+        if (d) REP("S%d (%d cells, %d allowed pairs): %d diodes, %+.0f Wh\n", app->strings[so[i].sid].id, so[i].n,
                    so[i].n_pairs, d, so[i].energy - so[i].e_none);
-        else REP("S%d (%d cells, %d touching pairs): no diodes\n", app->strings[so[i].sid].id, so[i].n,
+        else REP("S%d (%d cells, %d allowed pairs): no diodes\n", app->strings[so[i].sid].id, so[i].n,
                  so[i].n_pairs);
     }
     REP("Cell ranges: Wire tab > Export Spec Sheet\n");

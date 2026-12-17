@@ -288,7 +288,9 @@ typedef float (*RouteStepSink)(void *user, const float *poa_by_cell, float ambie
 typedef struct {
     int max_diodes;          // total budget across all strings (<= MAX_BYPASS_DIODES)
     float min_gain_wh;       // stop when the next diode adds less race energy than this (Wh over the race, default 0.5)
-    float touch_gap_mm;      // short edges this close (or closer) count as touching (default 2.5 mm)
+    float touch_gap_mm;      // unused (old short-edge rule); still read from DIODEOPT2 lines
+    float line_tol_mm;       // diode ends count as one row/column if this close to its line (default 10 mm)
+    float max_len_m;         // longest diode, centre to centre of its two cells (m); 0 = no limit (default)
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -569,17 +571,17 @@ bool CarLooksSideways(AppState *app);
 // Nearest hit of a world-space ray on the vehicle body (all meshes), via the BVH built
 // at mesh load. Same result as GetRayCollisionMesh, much faster on large meshes.
 RayCollision VehicleRaycast(AppState *app, Ray ray);
-// Gap (mm) between two cells' facing short edges when they sit in line along their
-// width (long) axis with those edges overlapping; 1e9 when they don't (side by side,
-// turned 90 deg, or offset sideways).
-float ShortEdgeGapMm(AppState *app, const SolarCell *a, const SolarCell *b);
-// Short edges touching: in line and gap <= diode_opt.touch_gap_mm
-bool CellsShortEndAdjacent(AppState *app, const SolarCell *a, const SolarCell *b);
-// A bypass diode may only connect two cells of one string whose short edges touch;
-// the cells between them in the string are what it bypasses. Exception: a diode on a
-// string end connects to the string's lead, so its other cell can be any cell.
-// On failure writes why to why.
-bool DiodeSegmentOnShortEnds(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
+// How far (mm) cell b's centre sits off the nearest row or column line through cell a,
+// in the array grid's plane (WireGridBasis); *len_m = centre-to-centre distance (m).
+float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, float *len_m);
+// A diode may join a and b: same row or column (offset <= diode_opt.line_tol_mm) and no
+// longer than diode_opt.max_len_m (0 = no limit)
+bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b);
+// A bypass diode may only connect two cells of one string that lie in the same row or
+// column of the array (CellsDiodePair); the cells between them in the string are what
+// it bypasses. Exception: a diode on a string end connects to the string's lead, so its
+// other cell can be any cell. On failure writes why to why.
+bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.
 // Returns the string's estimated Vmp (V) when so, else 0.
 float MpptVinMinTooHigh(AppState *app);
