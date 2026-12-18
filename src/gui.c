@@ -1457,6 +1457,13 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     if (leadsEdit) app->gui_text_editing = true;
     GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "(0 = no limit)");
     y += 24;
+    static bool perLeadEdit = false;
+    GuiLabel((Rectangle) {x, y, 75, 20}, "Diodes/lead:");
+    if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.max_diodes_per_lead, 1, 5, perLeadEdit))
+        perLeadEdit = !perLeadEdit;
+    if (perLeadEdit) app->gui_text_editing = true;
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "per cell lead");
+    y += 24;
     GuiCheckBox((Rectangle) {x, y + 2, 16, 16}, "Cover every cell (optimiser)", &app->diode_opt.cover_all);
     y += 24;
     static FloatFieldState g_wire_r, g_wire_lead;

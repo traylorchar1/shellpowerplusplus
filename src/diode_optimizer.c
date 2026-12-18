@@ -103,6 +103,7 @@ typedef struct {
     const float *w;
     int max_seg;
     int max_leads; // diode leads per cell, 0 = no limit
+    int per_lead;  // diodes per cell lead (>= 1)
 } OptCtx;
 
 static float StepNet(const OptCtx *oc, const StrOpt *so, int t, const float *V) {
@@ -169,11 +170,13 @@ static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
 
 // Adding [p,q] keeps every cell within the diode-lead limit. Each diode puts one lead on
 // its first and one on its last cell (both on the cell when it spans one cell).
-// Also one diode per cell lead: no other diode may start at p (the lead before p) or end at
-// q (the lead after q).
+// Also at most per_lead diodes per cell lead: diodes starting at p share the lead before p,
+// diodes ending at q the lead after q.
 static bool LeadsFit(const OptCtx *oc, const StrOpt *so, int p, int q) {
+    int nin = 0, nout = 0;
     for (int i = 0; i < so->niv; i++)
-        if (so->iv[i].a == p || so->iv[i].b == q) return false;
+        nin += so->iv[i].a == p, nout += so->iv[i].b == q;
+    if (nin >= oc->per_lead || nout >= oc->per_lead) return false;
     if (oc->max_leads <= 0) return true;
     int np = (p == q) ? 2 : 1, nq = (p == q) ? 0 : 1;
     for (int i = 0; i < so->niv; i++) {
@@ -455,7 +458,8 @@ void RunDiodeOptimizer(AppState *app) {
     float voc_cold = preset->voc * (1.0f + 0.0027f * 15.0f);
     int max_seg = dm->vr_max < 1e6f ? (int)floorf(dm->vr_max / voc_cold) : 100000;
     if (max_seg < 1) max_seg = 1;
-    OptCtx oc = {app, dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell};
+    OptCtx oc = {app,     dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell,
+                 app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1};
 
     // 2. Per-string caches (cells in series order, whatever gaps the order numbers have)
     StrOpt *so = (StrOpt *)calloc(app->string_count, sizeof(StrOpt));
@@ -715,6 +719,7 @@ void RunDiodeOptimizer(AppState *app) {
         REP("Each diode joins two cells in one row or column (within %.0f mm) or next to each other in the "
             "string:\n",
             app->diode_opt.line_tol_mm);
+    REP("At most %d diode%s per cell lead\n", oc.per_lead, oc.per_lead == 1 ? "" : "s");
     if (oc.max_leads > 0) REP("At most %d diode leads per cell\n", oc.max_leads);
     for (int i = 0; i < ns; i++) {
         int d = so[i].niv;

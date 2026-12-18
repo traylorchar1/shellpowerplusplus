@@ -293,6 +293,7 @@ typedef struct {
     float max_len_m;         // longest diode, centre to centre of its two cells (m); 0 = no limit (default)
     int max_leads_per_cell;  // diode leads one cell may carry (a diode has a lead on each end cell; one
                              // across a single cell puts both on it); 0 = no limit (default)
+    int max_diodes_per_lead; // diodes that may connect to one cell lead, 1-5 (default 2)
     bool cover_all;          // optimiser: after placing for energy, add diodes until every wired cell
                              // is inside at least one diode (default on)
 } DiodeOptSettings;
@@ -590,9 +591,10 @@ int CountUncoveredCells(AppState *app);
 // cells between them in the string are what it bypasses. A diode across a single cell is
 // allowed only on a string's end cell. On failure writes why to why.
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
-// A diode already uses this cell's lead: input_side = the lead before the cell in string order
-// (a diode starting there), else the lead after it (a diode ending there). One diode per lead.
-bool DiodeLeadTaken(AppState *app, int string_id, int order, bool input_side);
+// Diodes already connected to this cell's lead: input_side = the lead before the cell in string
+// order (diodes starting there), else the lead after it (diodes ending there). A per-cell diode
+// flag counts on both leads. At most diode_opt.max_diodes_per_lead per lead.
+int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.

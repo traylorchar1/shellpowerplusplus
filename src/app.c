@@ -404,11 +404,12 @@ int DiodeLeadsOnCell(AppState *app, int cell_id) {
     return n;
 }
 
-bool DiodeLeadTaken(AppState *app, int string_id, int order, bool input_side) {
+int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side) {
+    int n = 0;
     for (int c = 0; c < app->cell_count; c++) // per-cell diode flag: both leads of that cell
         if (app->cells[c].string_id == string_id && app->cells[c].order_in_string == order &&
             app->cells[c].has_bypass_diode)
-            return true;
+            n++;
     for (int d = 0; d < app->bypass_diode_count; d++) {
         BypassDiode *bd = &app->bypass_diodes[d];
         if (bd->string_id != string_id) continue;
@@ -419,9 +420,9 @@ bool DiodeLeadTaken(AppState *app, int string_id, int order, bool input_side) {
         }
         if (so < 0 || eo < 0) continue;
         int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
-        if (input_side ? lo == order : hi == order) return true;
+        if (input_side ? lo == order : hi == order) n++;
     }
-    return false;
+    return n;
 }
 
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
@@ -444,12 +445,15 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
     int last = -1;
     for (int c = 0; c < app->cell_count; c++)
         if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
-    // One diode per cell lead: in string order a diode over cells oa..ob uses the lead on the
+    // Diodes per cell lead: in string order a diode over cells oa..ob uses the lead on the
     // input side of cell oa and the lead on the output side of cell ob
-    if (DiodeLeadTaken(app, sid, oa, true) || DiodeLeadTaken(app, sid, ob, false)) {
+    int per_lead = app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1;
+    int nin = DiodeLeadCount(app, sid, oa, true), nout = DiodeLeadCount(app, sid, ob, false);
+    if (nin >= per_lead || nout >= per_lead) {
         if (why)
-            snprintf(why, why_len, "cell #%d's lead already has a diode (one diode per cell lead)",
-                     DiodeLeadTaken(app, sid, oa, true) ? oa + 1 : ob + 1);
+            snprintf(why, why_len, "cell #%d's lead already has %d diode%s (max %d per lead)",
+                     nin >= per_lead ? oa + 1 : ob + 1, nin >= per_lead ? nin : nout,
+                     (nin >= per_lead ? nin : nout) == 1 ? "" : "s", per_lead);
         return false;
     }
     if (oa == ob) {
@@ -741,6 +745,7 @@ void AppInit(AppState *app) {
     app->diode_opt.touch_gap_mm = 2.5f;
     app->diode_opt.line_tol_mm = 10.0f; // diode ends within 10 mm of one row/column line
     app->diode_opt.cover_all = true;    // every wired cell inside some diode
+    app->diode_opt.max_diodes_per_lead = 2;
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -4148,8 +4153,9 @@ bool SaveProject(AppState *app, const char *path) {
         fprintf(f, "ROUTEMODE %d %d %.1f\n", rs->use_log ? 1 : 0, rs->use_weather ? 1 : 0, rs->step_min);
         fprintf(f, "DIODEOPT2 %d %.3f %.2f\n", app->diode_opt.max_diodes, app->diode_opt.min_gain_wh,
                 app->diode_opt.touch_gap_mm);
-        fprintf(f, "DIODEOPT3 %.2f %.4f %d %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
-                app->diode_opt.max_leads_per_cell, app->diode_opt.cover_all ? 1 : 0);
+        fprintf(f, "DIODEOPT3 %.2f %.4f %d %d %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
+                app->diode_opt.max_leads_per_cell, app->diode_opt.cover_all ? 1 : 0,
+                app->diode_opt.max_diodes_per_lead);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4228,6 +4234,7 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.max_len_m = 0.0f;
     app->diode_opt.max_leads_per_cell = 0;
     app->diode_opt.cover_all = true;
+    app->diode_opt.max_diodes_per_lead = 2;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4343,8 +4350,11 @@ bool LoadProject(AppState *app, const char *path) {
             if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
         } else if (strncmp(line, "DIODEOPT3 ", 10) == 0) {
             int cover = 1;
-            sscanf(line + 10, "%f %f %d %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,
-                   &app->diode_opt.max_leads_per_cell, &cover); // later fields missing in older files
+            sscanf(line + 10, "%f %f %d %d %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,
+                   &app->diode_opt.max_leads_per_cell, &cover,
+                   &app->diode_opt.max_diodes_per_lead); // later fields missing in older files
+            if (app->diode_opt.max_diodes_per_lead < 1) app->diode_opt.max_diodes_per_lead = 2;
+            if (app->diode_opt.max_diodes_per_lead > 5) app->diode_opt.max_diodes_per_lead = 5;
             app->diode_opt.cover_all = cover != 0;
         } else if (strncmp(line, "ROUTEMODE ", 10) == 0) {
             int ul = 1, uw = 1;
