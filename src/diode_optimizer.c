@@ -169,7 +169,11 @@ static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
 
 // Adding [p,q] keeps every cell within the diode-lead limit. Each diode puts one lead on
 // its first and one on its last cell (both on the cell when it spans one cell).
+// Also one diode per cell lead: no other diode may start at p (the lead before p) or end at
+// q (the lead after q).
 static bool LeadsFit(const OptCtx *oc, const StrOpt *so, int p, int q) {
+    for (int i = 0; i < so->niv; i++)
+        if (so->iv[i].a == p || so->iv[i].b == q) return false;
     if (oc->max_leads <= 0) return true;
     int np = (p == q) ? 2 : 1, nq = (p == q) ? 0 : 1;
     for (int i = 0; i < so->niv; i++) {

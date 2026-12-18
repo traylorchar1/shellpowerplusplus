@@ -404,6 +404,26 @@ int DiodeLeadsOnCell(AppState *app, int cell_id) {
     return n;
 }
 
+bool DiodeLeadTaken(AppState *app, int string_id, int order, bool input_side) {
+    for (int c = 0; c < app->cell_count; c++) // per-cell diode flag: both leads of that cell
+        if (app->cells[c].string_id == string_id && app->cells[c].order_in_string == order &&
+            app->cells[c].has_bypass_diode)
+            return true;
+    for (int d = 0; d < app->bypass_diode_count; d++) {
+        BypassDiode *bd = &app->bypass_diodes[d];
+        if (bd->string_id != string_id) continue;
+        int so = -1, eo = -1;
+        for (int c = 0; c < app->cell_count; c++) {
+            if (app->cells[c].id == bd->start_cell_id) so = app->cells[c].order_in_string;
+            if (app->cells[c].id == bd->end_cell_id) eo = app->cells[c].order_in_string;
+        }
+        if (so < 0 || eo < 0) continue;
+        int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
+        if (input_side ? lo == order : hi == order) return true;
+    }
+    return false;
+}
+
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
     int ia = -1, ib = -1;
     for (int c = 0; c < app->cell_count; c++) {
@@ -424,6 +444,14 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
     int last = -1;
     for (int c = 0; c < app->cell_count; c++)
         if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
+    // One diode per cell lead: in string order a diode over cells oa..ob uses the lead on the
+    // input side of cell oa and the lead on the output side of cell ob
+    if (DiodeLeadTaken(app, sid, oa, true) || DiodeLeadTaken(app, sid, ob, false)) {
+        if (why)
+            snprintf(why, why_len, "cell #%d's lead already has a diode (one diode per cell lead)",
+                     DiodeLeadTaken(app, sid, oa, true) ? oa + 1 : ob + 1);
+        return false;
+    }
     if (oa == ob) {
         int lim = app->diode_opt.max_leads_per_cell;
         if (lim > 0 && DiodeLeadsOnCell(app, start_cell_id) + 2 > lim) {
