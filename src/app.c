@@ -370,29 +370,6 @@ bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b, bool 
     return app->diode_opt.max_len_m <= 0 || len <= app->diode_opt.max_len_m + 1e-6f;
 }
 
-int CountUncoveredCells(AppState *app) {
-    int n = 0;
-    for (int c = 0; c < app->cell_count; c++) {
-        SolarCell *cl = &app->cells[c];
-        if (cl->string_id < 0 || cl->has_bypass_diode) continue;
-        bool cov = false;
-        for (int d = 0; d < app->bypass_diode_count && !cov; d++) {
-            BypassDiode *bd = &app->bypass_diodes[d];
-            if (bd->string_id != cl->string_id) continue;
-            int so = -1, eo = -1;
-            for (int k = 0; k < app->cell_count; k++) {
-                if (app->cells[k].id == bd->start_cell_id) so = app->cells[k].order_in_string;
-                if (app->cells[k].id == bd->end_cell_id) eo = app->cells[k].order_in_string;
-            }
-            if (so < 0 || eo < 0) continue;
-            int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
-            cov = cl->order_in_string >= lo && cl->order_in_string <= hi;
-        }
-        if (!cov) n++;
-    }
-    return n;
-}
-
 int DiodeLeadsOnCell(AppState *app, int cell_id) {
     int n = 0;
     for (int d = 0; d < app->bypass_diode_count; d++) {
@@ -744,7 +721,7 @@ void AppInit(AppState *app) {
     app->diode_opt.min_gain_wh = 0.5f; // Wh over the race: below this a diode's gain is model noise
     app->diode_opt.touch_gap_mm = 2.5f;
     app->diode_opt.line_tol_mm = 10.0f; // diode ends within 10 mm of one row/column line
-    app->diode_opt.cover_all = true;    // every wired cell inside some diode
+    app->diode_opt.cover_all = false;   // unused
     app->diode_opt.max_diodes_per_lead = 2;
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
@@ -4233,7 +4210,7 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.line_tol_mm = 10.0f;
     app->diode_opt.max_len_m = 0.0f;
     app->diode_opt.max_leads_per_cell = 0;
-    app->diode_opt.cover_all = true;
+    app->diode_opt.cover_all = false;
     app->diode_opt.max_diodes_per_lead = 2;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
@@ -4355,7 +4332,7 @@ bool LoadProject(AppState *app, const char *path) {
                    &app->diode_opt.max_diodes_per_lead); // later fields missing in older files
             if (app->diode_opt.max_diodes_per_lead < 1) app->diode_opt.max_diodes_per_lead = 2;
             if (app->diode_opt.max_diodes_per_lead > 5) app->diode_opt.max_diodes_per_lead = 5;
-            app->diode_opt.cover_all = cover != 0;
+            (void)cover; // old cover-every-cell flag, no longer used
         } else if (strncmp(line, "ROUTEMODE ", 10) == 0) {
             int ul = 1, uw = 1;
             float step = app->route_settings.step_min;

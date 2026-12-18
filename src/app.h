@@ -294,8 +294,7 @@ typedef struct {
     int max_leads_per_cell;  // diode leads one cell may carry (a diode has a lead on each end cell; one
                              // across a single cell puts both on it); 0 = no limit (default)
     int max_diodes_per_lead; // diodes that may connect to one cell lead, 1-5 (default 2)
-    bool cover_all;          // optimiser: after placing for energy, add diodes until every wired cell
-                             // is inside at least one diode (default on)
+    bool cover_all;          // unused (the old cover-every-cell rule was removed); kept for DIODEOPT3
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -584,8 +583,6 @@ float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, fl
 // each other in the string, any direction (the diode follows the string's own path);
 // and no more than diode_opt.max_len_m apart (0 = no limit).
 bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b, bool string_neighbours);
-// Wired cells that no bypass diode spans (segment or per-cell flag)
-int CountUncoveredCells(AppState *app);
 // A bypass diode connects two cells of one string in one row or column, or next to each
 // other in the string (CellsDiodePair), within the length and leads-per-cell limits; the
 // cells between them in the string are what it bypasses. A diode across a single cell is

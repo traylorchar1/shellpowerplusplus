@@ -1272,12 +1272,6 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
                            "WARNING: car is sideways to the NOSE arrow, so the sun and canopy shadows are 90 deg off. "
                            "Turn it in the Import tab (Y -90/+90).\n");
         float vmp = MpptVinMinTooHigh(app);
-        if (app->bypass_diode_count > 0 && wl < (int)sizeof(warn)) {
-            int unc = CountUncoveredCells(app);
-            if (unc > 0)
-                wl += snprintf(warn + wl, sizeof(warn) - wl,
-                               "%d wired cells have no bypass diode. Run Optimise bypass diodes to cover them.\n", unc);
-        }
         if (vmp > 0 && wl < (int)sizeof(warn))
             snprintf(warn + wl, sizeof(warn) - wl,
                      "WARNING: MPPT Vin min %.0f V is above your strings' ~%.0f V, so they give 0 W. "
@@ -1463,8 +1457,6 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         perLeadEdit = !perLeadEdit;
     if (perLeadEdit) app->gui_text_editing = true;
     GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "per cell lead");
-    y += 24;
-    GuiCheckBox((Rectangle) {x, y + 2, 16, 16}, "Cover every cell (optimiser)", &app->diode_opt.cover_all);
     y += 24;
     static FloatFieldState g_wire_r, g_wire_lead;
     FloatField(app, x, y, "Wire R:", &g_wire_r, &app->sim_settings.wire_mohm_per_m, 1.0f, 0.0f, 1000.0f, "mOhm/m");

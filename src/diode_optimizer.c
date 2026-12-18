@@ -326,41 +326,6 @@ static void RemoveDiode(const OptCtx *oc, StrOpt *so, int x) {
     so->cand_ok = false;
 }
 
-// Cells of the string not inside any diode yet
-static int MarkUncovered(const StrOpt *so, bool *unc) {
-    for (int c = 0; c < so->n; c++)
-        unc[c] = true;
-    for (int i = 0; i < so->niv; i++)
-        for (int c = so->iv[i].a; c <= so->iv[i].b; c++)
-            unc[c] = false;
-    int k = 0;
-    for (int c = 0; c < so->n; c++)
-        k += unc[c];
-    return k;
-}
-
-// Cheapest diode that brings uncovered cells under a diode: best race-energy gain (it may be
-// slightly negative: diode leakage), counting 0.05 Wh per newly covered cell so fewer, wider
-// diodes win near-ties. Sets cand_p/cand_q (-1: none possible).
-static void BestCover(const OptCtx *oc, StrOpt *so, const bool *unc) {
-    so->cand_gain = -1e30f;
-    so->cand_p = so->cand_q = -1;
-    float best = -1e30f;
-    for (int p = 0; p < so->n; p++)
-        for (int q = p; q < so->n; q++) {
-            int newc = 0;
-            for (int c = p; c <= q; c++)
-                newc += unc[c];
-            if (!newc) continue;
-            int par;
-            if (!DiodeAllowed(oc, so, p, q) || !LeadsFit(oc, so, p, q) || !FitsSet(so, p, q, &par)) continue;
-            float g = InsertEnergy(oc, so, p, q, par) - so->energy;
-            float score = g + 0.05f * newc;
-            if (score > best) best = score, so->cand_gain = g, so->cand_p = p, so->cand_q = q;
-        }
-    so->cand_ok = false; // BestInsert's cache no longer holds
-}
-
 // Best single diode to add to this string (gain in Wh)
 static void BestInsert(const OptCtx *oc, StrOpt *so) {
     so->cand_ok = true;
@@ -622,26 +587,6 @@ void RunDiodeOptimizer(AppState *app) {
         if (removed == 0 && added == 0) break;
         if (removed == 0) break; // nothing freed: another fill would find the same
     }
-    // 5. Every cell bypassable: add the cheapest diodes that cover cells still outside every
-    //    diode (allowed pairs, nesting, leads and budget permitting)
-    int cover_added = 0, uncovered = 0;
-    {
-        static bool unc[MAX_CELLS_PER_STRING];
-        for (int i = 0; i < ns && !cancelled && app->diode_opt.cover_all; i++) {
-            while (MarkUncovered(&so[i], unc) > 0 && total < budget) {
-                BestCover(&oc, &so[i], unc);
-                if (so[i].cand_p < 0 || !InsertDiode(&oc, &so[i], so[i].cand_p, so[i].cand_q)) break;
-                total++;
-                cover_added++;
-                Progress(app, "Diode optimiser: covering every cell (esc)",
-                         TextFormat("string %d/%d, %d diodes added", i + 1, ns, cover_added), (float)i / ns);
-                cancelled = Cancelled();
-                if (cancelled) break;
-            }
-        }
-        for (int i = 0; i < ns; i++)
-            uncovered += MarkUncovered(&so[i], unc);
-    }
     if (cancelled) {
         for (int i = 0; i < ns; i++)
             FreeStr(&so[i]);
@@ -692,9 +637,6 @@ void RunDiodeOptimizer(AppState *app) {
         REP("%d diodes, %d of them nested inside another\n", total, nested);
         REP("Max %d cells per diode (%.0f V rating)\n", max_seg, dm->vr_max);
         if (dropped) REP("Clean-up removed %d made useless by later ones\n", dropped);
-        if (cover_added) REP("%d diodes added so every cell is bypassable\n", cover_added);
-        if (app->diode_opt.cover_all && uncovered == 0) REP("Every wired cell is inside a diode\n");
-        if (uncovered) REP("%d cells still have no diode (rules, leads or budget)\n", uncovered);
         if (total >= budget) REP("Budget of %d used: raise it to try more\n", budget);
         // Gain curve: race energy after the greedy step that reached each diode count
         REP("Gain by diode count (n: Wh):");
