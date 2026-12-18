@@ -17,7 +17,7 @@
 #define MAX_CELLS_PER_MODULE 100
 #define MAX_MODULE_NAME 64
 #define MODULES_DIRECTORY "modules"
-#define MAX_BYPASS_DIODES 100
+#define MAX_BYPASS_DIODES 200
 #define MAX_USER_PRESETS 10
 #define MAX_PRESET_NAME 40
 #define USER_PRESETS_FILE "user_presets.txt"
@@ -289,7 +289,7 @@ typedef struct {
     int max_diodes;          // total budget across all strings (<= MAX_BYPASS_DIODES)
     float min_gain_wh;       // stop when the next diode adds less race energy than this (Wh over the race, default 0.5)
     float touch_gap_mm;      // unused (old short-edge rule); still read from DIODEOPT2 lines
-    float line_tol_mm;       // diode ends count as one row/column if this close to its line (default 10 mm)
+    float line_tol_mm;       // unused (old row/column rule); still saved in DIODEOPT3
     float max_len_m;         // longest diode, centre to centre of its two cells (m); 0 = no limit (default)
     int max_leads_per_cell;  // diode leads one cell may carry (a diode has a lead on each end cell; one
                              // across a single cell puts both on it); 0 = no limit (default)
@@ -576,13 +576,13 @@ RayCollision VehicleRaycast(AppState *app, Ray ray);
 // How far (mm) cell b's centre sits off the nearest row or column line through cell a,
 // in the array grid's plane (WireGridBasis); *len_m = centre-to-centre distance (m).
 float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, float *len_m);
-// A diode may join a and b: same row or column (offset <= diode_opt.line_tol_mm) and no
-// longer than diode_opt.max_len_m (0 = no limit)
+// A diode may join a and b when they are no more than diode_opt.max_len_m apart (0 = no
+// limit). Any direction: there is no row/column rule.
 bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b);
-// A bypass diode may only connect two cells of one string that lie in the same row or
-// column of the array (CellsDiodePair); the cells between them in the string are what
-// it bypasses. Diodes to a string end follow the same rule; the only extra case is a
-// diode across a string's end cell alone. On failure writes why to why.
+// A bypass diode connects two cells of one string within the length limit (CellsDiodePair)
+// and the leads-per-cell limit; the cells between them in the string are what it bypasses.
+// A diode across a single cell is allowed only on a string's end cell. On failure writes
+// why to why.
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);

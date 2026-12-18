@@ -364,10 +364,9 @@ float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, fl
 }
 
 bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b) {
-    float len;
-    float off = CellLineOffsetMm(app, a, b, &len);
-    if (off > app->diode_opt.line_tol_mm) return false;
-    return app->diode_opt.max_len_m <= 0 || len <= app->diode_opt.max_len_m + 1e-6f;
+    if (app->diode_opt.max_len_m <= 0) return true;
+    float len = Vector3Distance(CellGetWorldPosition(app, (SolarCell *)a), CellGetWorldPosition(app, (SolarCell *)b));
+    return len <= app->diode_opt.max_len_m + 1e-6f;
 }
 
 int DiodeLeadsOnCell(AppState *app, int cell_id) {
@@ -423,17 +422,13 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
             return false;
         }
     }
-    // Diodes to a string end follow the same row/column and length rules (no diagonals)
+    // Any direction; only the length limit applies
     if (CellsDiodePair(app, &app->cells[ia], &app->cells[ib])) return true;
     if (why) {
         float len;
-        float off = CellLineOffsetMm(app, &app->cells[ia], &app->cells[ib], &len);
-        if (off > app->diode_opt.line_tol_mm)
-            snprintf(why, why_len, "cells #%d and #%d aren't in one row or column (%.0f mm off line, max %.0f mm)",
-                     oa + 1, ob + 1, off, app->diode_opt.line_tol_mm);
-        else
-            snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max diode length %.2f m)", oa + 1, ob + 1, len,
-                     app->diode_opt.max_len_m);
+        CellLineOffsetMm(app, &app->cells[ia], &app->cells[ib], &len);
+        snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max diode length %.2f m)", oa + 1, ob + 1, len,
+                 app->diode_opt.max_len_m);
     }
     return false;
 }
@@ -677,7 +672,7 @@ void AppInit(AppState *app) {
     app->sim_settings.irradiance = 1000.0f;
     app->sim_settings.mppt_type = MPPT_NONE;
     app->sim_settings.battery_voltage = 130.0f; // team nominal (max 150 V, min 80 V)
-    app->sim_settings.mppt_vin_min = 0.0f; // enter the converter's datasheet minimum
+    app->sim_settings.mppt_vin_min = 6.0f; // TPEE SEC-B175-10A minimum input
     app->sim_settings.ambient_temp = 25.0f;
     app->sim_settings.wire_mohm_per_m = 0.0f; // off until set; see SimSettings for gauge values
     app->sim_settings.wire_lead_m = 0.0f;
@@ -686,7 +681,7 @@ void AppInit(AppState *app) {
     app->diode_opt.max_diodes = MAX_BYPASS_DIODES;
     app->diode_opt.min_gain_wh = 0.5f; // Wh over the race: below this a diode's gain is model noise
     app->diode_opt.touch_gap_mm = 2.5f;
-    app->diode_opt.line_tol_mm = 10.0f; // diode ends within 10 mm of one row/column line
+    app->diode_opt.line_tol_mm = 10.0f; // unused
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -1581,7 +1576,7 @@ void DrawBypassDiodes(AppState *app) {
         if (!sc || !ec)
             continue;
 
-        // The diode joins the two cells it connects (same row or column, string ends included)
+        // The diode joins the two cells it connects
         Vector3 startNormal = CellGetWorldNormal(app, sc);
         Vector3 endNormal = CellGetWorldNormal(app, ec);
         Vector3 startPos = CellGetWorldPosition(app, sc);
@@ -4281,9 +4276,11 @@ bool LoadProject(AppState *app, const char *path) {
         } else if (strncmp(line, "DIODEOPT ", 9) == 0) {
             // Older files: budget only (their 2 Wh minimum gain stopped the optimiser too early)
             sscanf(line + 9, "%d", &app->diode_opt.max_diodes);
+            if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
         } else if (strncmp(line, "DIODEOPT2 ", 10) == 0) {
             sscanf(line + 10, "%d %f %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh,
                    &app->diode_opt.touch_gap_mm);
+            if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
         } else if (strncmp(line, "DIODEOPT3 ", 10) == 0) {
             sscanf(line + 10, "%f %f %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,
                    &app->diode_opt.max_leads_per_cell); // the lead limit is missing in older files
@@ -4308,6 +4305,8 @@ bool LoadProject(AppState *app, const char *path) {
                    &app->sim_settings.ambient_temp, &app->sim_settings.mppt_vin_min);
             if (app->sim_settings.mppt_type < 0 || app->sim_settings.mppt_type > MPPT_TPEE)
                 app->sim_settings.mppt_type = MPPT_NONE;
+            if (app->sim_settings.mppt_type == MPPT_TPEE && app->sim_settings.mppt_vin_min <= 0)
+                app->sim_settings.mppt_vin_min = 6.0f; // older files left it at 0 (unconstrained)
         } else if (strncmp(line, "NEXT ", 5) == 0) {
             sscanf(line + 5, "%d %d %d", &app->next_cell_id, &app->next_string_id, &app->next_bypass_diode_id);
         } else if (strncmp(line, "CELLS ", 6) == 0) {

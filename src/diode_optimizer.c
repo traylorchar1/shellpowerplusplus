@@ -9,8 +9,8 @@
 // 3. Greedy: every string starts with no diodes. Each step adds the single diode with
 //    the largest race-energy gain, anywhere allowed - including inside an existing diode
 //    (nested) - until nothing gains diode_opt.min_gain_wh or the budget is used. Each
-//    diode joins two cells in one row or column of the array, within the length limit
-//    (CellsDiodePair), string ends included, and spans no more cells than its
+//    diode joins two cells of the string in any direction, within the length limit
+//    (CellsDiodePair) and leads-per-cell limit, and spans no more cells than its
 //    reverse-voltage rating allows. Strings
 //    are coupled only through the shared budget (each has its own MPPT).
 // 4. Clean-up: remove diodes that later ones made useless, then fill again.
@@ -27,7 +27,7 @@
 #include "simulation/bypass_model.h"
 
 #define OPT_K 80
-#define OPT_MAX_IV 120 // diodes per string
+#define OPT_MAX_IV MAX_BYPASS_DIODES // diodes per string
 #define OPT_EPS_WH 0.01f // gains below this are noise
 
 //------------------------------------------------------------------------------
@@ -85,7 +85,7 @@ typedef struct {
     float energy; // current race energy of this string (Wh)
     float e_none; // with no diodes
     float sun_min, sun_max;
-    unsigned char *touch; // n x n: a diode may join cells p and q (CellsDiodePair)
+    unsigned char *touch; // n x n: a diode may join cells p and q (CellsDiodePair: length limit)
     int n_pairs;
     Iv iv[OPT_MAX_IV];
     int niv;
@@ -156,7 +156,7 @@ static void AddD(const StrOpt *so, int t, int i, float sign, float *acc) {
 static bool Inside(int a, int b, int A, int B) { return a >= A && b <= B; } // [a,b] within [A,B]
 
 // A diode may join cells p and q when they share a row or column within the length limit
-// (CellsDiodePair) - string ends included, so no diagonal diodes - or cover a string's end
+// (CellsDiodePair: within the length limit, any direction) or cover a string's end
 // cell alone. Never the whole string, never more cells than the reverse rating.
 static bool DiodeAllowed(const OptCtx *oc, const StrOpt *so, int p, int q) {
     if (q < p) return false;
@@ -645,11 +645,9 @@ void RunDiodeOptimizer(AppState *app) {
         REP("\n");
     }
     if (app->diode_opt.max_len_m > 0)
-        REP("Each diode joins two cells in one row or column (within %.0f mm), at most %.2f m apart:\n",
-            app->diode_opt.line_tol_mm, app->diode_opt.max_len_m);
+        REP("Each diode joins two cells of its string at most %.2f m apart:\n", app->diode_opt.max_len_m);
     else
-        REP("Each diode joins two cells in one row or column (within %.0f mm), any length:\n",
-            app->diode_opt.line_tol_mm);
+        REP("Each diode joins any two cells of its string (no length limit):\n");
     if (oc.max_leads > 0) REP("At most %d diode leads per cell\n", oc.max_leads);
     for (int i = 0; i < ns; i++) {
         int d = so[i].niv;

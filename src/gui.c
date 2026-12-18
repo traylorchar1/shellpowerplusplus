@@ -1406,7 +1406,10 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
 
     SectionHeader(x, &y, w, "ELECTRICAL");
     GuiLabel((Rectangle) {x, y, 50, 20}, "MPPT:");
+    int prevMppt = app->sim_settings.mppt_type;
     GuiToggleGroup((Rectangle) {x + 55, y, (w - 55 - 4) / 3, 20}, "None;Photon;TPEE", &app->sim_settings.mppt_type);
+    if (app->sim_settings.mppt_type == MPPT_TPEE && prevMppt != MPPT_TPEE)
+        app->sim_settings.mppt_vin_min = 6.0f; // SEC-B175-10A datasheet minimum input
     y += 24;
     if (app->sim_settings.mppt_type != MPPT_NONE) {
         static FloatFieldState g_vbatt, g_vinmin;
@@ -1434,10 +1437,8 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Min gain:", &g_mingain, &app->diode_opt.min_gain_wh, 1.0f, 0.0f, 1000.0f, "Wh per diode");
     y += 24;
-    // A diode may only join two cells in one row or column, up to a length limit
-    static FloatFieldState g_linetol, g_maxlen;
-    FloatField(app, x, y, "Line tol.:", &g_linetol, &app->diode_opt.line_tol_mm, 1.0f, 0.0f, 200.0f, "mm off row/col");
-    y += 24;
+    // Longest diode allowed (any direction)
+    static FloatFieldState g_maxlen;
     FloatField(app, x, y, "Max length:", &g_maxlen, &app->diode_opt.max_len_m, 0.1f, 0.0f, 10.0f, "m (0 = no limit)");
     y += 24;
     // Diode leads one cell may carry (each diode has a lead on its two end cells)
