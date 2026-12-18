@@ -363,10 +363,34 @@ float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, fl
     return 1000.0f * (u < v ? u : v);
 }
 
-bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b) {
-    if (app->diode_opt.max_len_m <= 0) return true;
-    float len = Vector3Distance(CellGetWorldPosition(app, (SolarCell *)a), CellGetWorldPosition(app, (SolarCell *)b));
-    return len <= app->diode_opt.max_len_m + 1e-6f;
+bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b, bool string_neighbours) {
+    float len;
+    float off = CellLineOffsetMm(app, a, b, &len);
+    if (!string_neighbours && off > app->diode_opt.line_tol_mm) return false;
+    return app->diode_opt.max_len_m <= 0 || len <= app->diode_opt.max_len_m + 1e-6f;
+}
+
+int CountUncoveredCells(AppState *app) {
+    int n = 0;
+    for (int c = 0; c < app->cell_count; c++) {
+        SolarCell *cl = &app->cells[c];
+        if (cl->string_id < 0 || cl->has_bypass_diode) continue;
+        bool cov = false;
+        for (int d = 0; d < app->bypass_diode_count && !cov; d++) {
+            BypassDiode *bd = &app->bypass_diodes[d];
+            if (bd->string_id != cl->string_id) continue;
+            int so = -1, eo = -1;
+            for (int k = 0; k < app->cell_count; k++) {
+                if (app->cells[k].id == bd->start_cell_id) so = app->cells[k].order_in_string;
+                if (app->cells[k].id == bd->end_cell_id) eo = app->cells[k].order_in_string;
+            }
+            if (so < 0 || eo < 0) continue;
+            int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
+            cov = cl->order_in_string >= lo && cl->order_in_string <= hi;
+        }
+        if (!cov) n++;
+    }
+    return n;
 }
 
 int DiodeLeadsOnCell(AppState *app, int cell_id) {
@@ -422,13 +446,19 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
             return false;
         }
     }
-    // Any direction; only the length limit applies
-    if (CellsDiodePair(app, &app->cells[ia], &app->cells[ib])) return true;
+    // Row/column, or string neighbours in any direction; and the length limit
+    if (CellsDiodePair(app, &app->cells[ia], &app->cells[ib], ob - oa == 1)) return true;
     if (why) {
         float len;
-        CellLineOffsetMm(app, &app->cells[ia], &app->cells[ib], &len);
-        snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max diode length %.2f m)", oa + 1, ob + 1, len,
-                 app->diode_opt.max_len_m);
+        float off = CellLineOffsetMm(app, &app->cells[ia], &app->cells[ib], &len);
+        if (ob - oa != 1 && off > app->diode_opt.line_tol_mm)
+            snprintf(why, why_len,
+                     "cells #%d and #%d aren't in one row or column (%.0f mm off line) or next to each other "
+                     "in the string",
+                     oa + 1, ob + 1, off);
+        else
+            snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max diode length %.2f m)", oa + 1, ob + 1, len,
+                     app->diode_opt.max_len_m);
     }
     return false;
 }
@@ -681,7 +711,8 @@ void AppInit(AppState *app) {
     app->diode_opt.max_diodes = MAX_BYPASS_DIODES;
     app->diode_opt.min_gain_wh = 0.5f; // Wh over the race: below this a diode's gain is model noise
     app->diode_opt.touch_gap_mm = 2.5f;
-    app->diode_opt.line_tol_mm = 10.0f; // unused
+    app->diode_opt.line_tol_mm = 10.0f; // diode ends within 10 mm of one row/column line
+    app->diode_opt.cover_all = true;    // every wired cell inside some diode
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -4089,8 +4120,8 @@ bool SaveProject(AppState *app, const char *path) {
         fprintf(f, "ROUTEMODE %d %d %.1f\n", rs->use_log ? 1 : 0, rs->use_weather ? 1 : 0, rs->step_min);
         fprintf(f, "DIODEOPT2 %d %.3f %.2f\n", app->diode_opt.max_diodes, app->diode_opt.min_gain_wh,
                 app->diode_opt.touch_gap_mm);
-        fprintf(f, "DIODEOPT3 %.2f %.4f %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
-                app->diode_opt.max_leads_per_cell);
+        fprintf(f, "DIODEOPT3 %.2f %.4f %d %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
+                app->diode_opt.max_leads_per_cell, app->diode_opt.cover_all ? 1 : 0);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4168,6 +4199,7 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.line_tol_mm = 10.0f;
     app->diode_opt.max_len_m = 0.0f;
     app->diode_opt.max_leads_per_cell = 0;
+    app->diode_opt.cover_all = true;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4282,8 +4314,10 @@ bool LoadProject(AppState *app, const char *path) {
                    &app->diode_opt.touch_gap_mm);
             if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
         } else if (strncmp(line, "DIODEOPT3 ", 10) == 0) {
-            sscanf(line + 10, "%f %f %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,
-                   &app->diode_opt.max_leads_per_cell); // the lead limit is missing in older files
+            int cover = 1;
+            sscanf(line + 10, "%f %f %d %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,
+                   &app->diode_opt.max_leads_per_cell, &cover); // later fields missing in older files
+            app->diode_opt.cover_all = cover != 0;
         } else if (strncmp(line, "ROUTEMODE ", 10) == 0) {
             int ul = 1, uw = 1;
             float step = app->route_settings.step_min;

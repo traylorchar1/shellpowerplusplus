@@ -1265,13 +1265,19 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
 
     // ---- Problems that would make the results meaningless ----
     {
-        char warn[400] = {0};
+        char warn[600] = {0};
         int wl = 0;
         if (CarLooksSideways(app))
             wl += snprintf(warn + wl, sizeof(warn) - wl,
                            "WARNING: car is sideways to the NOSE arrow, so the sun and canopy shadows are 90 deg off. "
                            "Turn it in the Import tab (Y -90/+90).\n");
         float vmp = MpptVinMinTooHigh(app);
+        if (app->bypass_diode_count > 0 && wl < (int)sizeof(warn)) {
+            int unc = CountUncoveredCells(app);
+            if (unc > 0)
+                wl += snprintf(warn + wl, sizeof(warn) - wl,
+                               "%d wired cells have no bypass diode. Run Optimise bypass diodes to cover them.\n", unc);
+        }
         if (vmp > 0 && wl < (int)sizeof(warn))
             snprintf(warn + wl, sizeof(warn) - wl,
                      "WARNING: MPPT Vin min %.0f V is above your strings' ~%.0f V, so they give 0 W. "
@@ -1437,8 +1443,10 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Min gain:", &g_mingain, &app->diode_opt.min_gain_wh, 1.0f, 0.0f, 1000.0f, "Wh per diode");
     y += 24;
-    // Longest diode allowed (any direction)
-    static FloatFieldState g_maxlen;
+    // Diodes join cells in one row or column (this close to the line), or string neighbours
+    static FloatFieldState g_linetol, g_maxlen;
+    FloatField(app, x, y, "Line tol.:", &g_linetol, &app->diode_opt.line_tol_mm, 1.0f, 0.0f, 200.0f, "mm off row/col");
+    y += 24;
     FloatField(app, x, y, "Max length:", &g_maxlen, &app->diode_opt.max_len_m, 0.1f, 0.0f, 10.0f, "m (0 = no limit)");
     y += 24;
     // Diode leads one cell may carry (each diode has a lead on its two end cells)
@@ -1448,6 +1456,8 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         leadsEdit = !leadsEdit;
     if (leadsEdit) app->gui_text_editing = true;
     GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "(0 = no limit)");
+    y += 24;
+    GuiCheckBox((Rectangle) {x, y + 2, 16, 16}, "Cover every cell (optimiser)", &app->diode_opt.cover_all);
     y += 24;
     static FloatFieldState g_wire_r, g_wire_lead;
     FloatField(app, x, y, "Wire R:", &g_wire_r, &app->sim_settings.wire_mohm_per_m, 1.0f, 0.0f, 1000.0f, "mOhm/m");

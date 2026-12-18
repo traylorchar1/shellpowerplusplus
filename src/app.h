@@ -289,10 +289,12 @@ typedef struct {
     int max_diodes;          // total budget across all strings (<= MAX_BYPASS_DIODES)
     float min_gain_wh;       // stop when the next diode adds less race energy than this (Wh over the race, default 0.5)
     float touch_gap_mm;      // unused (old short-edge rule); still read from DIODEOPT2 lines
-    float line_tol_mm;       // unused (old row/column rule); still saved in DIODEOPT3
+    float line_tol_mm;       // diode ends count as one row/column if this close to its line (default 10 mm)
     float max_len_m;         // longest diode, centre to centre of its two cells (m); 0 = no limit (default)
     int max_leads_per_cell;  // diode leads one cell may carry (a diode has a lead on each end cell; one
                              // across a single cell puts both on it); 0 = no limit (default)
+    bool cover_all;          // optimiser: after placing for energy, add diodes until every wired cell
+                             // is inside at least one diode (default on)
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -576,13 +578,17 @@ RayCollision VehicleRaycast(AppState *app, Ray ray);
 // How far (mm) cell b's centre sits off the nearest row or column line through cell a,
 // in the array grid's plane (WireGridBasis); *len_m = centre-to-centre distance (m).
 float CellLineOffsetMm(AppState *app, const SolarCell *a, const SolarCell *b, float *len_m);
-// A diode may join a and b when they are no more than diode_opt.max_len_m apart (0 = no
-// limit). Any direction: there is no row/column rule.
-bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b);
-// A bypass diode connects two cells of one string within the length limit (CellsDiodePair)
-// and the leads-per-cell limit; the cells between them in the string are what it bypasses.
-// A diode across a single cell is allowed only on a string's end cell. On failure writes
-// why to why.
+// A diode may join a and b: same row or column of the array (centre within
+// diode_opt.line_tol_mm of a grid-axis line through a), or - string_neighbours - next to
+// each other in the string, any direction (the diode follows the string's own path);
+// and no more than diode_opt.max_len_m apart (0 = no limit).
+bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b, bool string_neighbours);
+// Wired cells that no bypass diode spans (segment or per-cell flag)
+int CountUncoveredCells(AppState *app);
+// A bypass diode connects two cells of one string in one row or column, or next to each
+// other in the string (CellsDiodePair), within the length and leads-per-cell limits; the
+// cells between them in the string are what it bypasses. A diode across a single cell is
+// allowed only on a string's end cell. On failure writes why to why.
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);
