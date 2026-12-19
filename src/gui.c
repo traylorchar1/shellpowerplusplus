@@ -1434,8 +1434,24 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     GuiLabel((Rectangle) {x, y, 55, 20}, "Diode:");
     GuiComboBox((Rectangle) {x + 55, y, w - 55, 20}, diodeNames, &app->sim_settings.diode_model);
     y += 24;
+    // Keep threshold: share of race energy a diode must add to be placed or kept
     static FloatFieldState g_mingain;
-    FloatField(app, x, y, "Min gain:", &g_mingain, &app->diode_opt.min_gain_wh, 1.0f, 0.0f, 1000.0f, "Wh per diode");
+    FloatField(app, x, y, "Keep >=:", &g_mingain, &app->diode_opt.min_gain_pct, 0.05f, 0.0f, 5.0f, "% of race energy");
+    y += 24;
+    GuiCheckBox((Rectangle) {x, y + 2, 16, 16}, "Stability check (5-min step, +/-2 deg, 3x3 rays)",
+                &app->diode_opt.stability);
+    y += 24;
+    // Bypass-loop wiring: gauge, lead allowance, extra run for parts off the laminate
+    static bool awgEdit = false;
+    GuiLabel((Rectangle) {x, y, 75, 20}, "Diode wire:");
+    if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.wire_awg, 10, 30, awgEdit)) awgEdit = !awgEdit;
+    if (awgEdit) app->gui_text_editing = true;
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "AWG (copper)");
+    y += 24;
+    static FloatFieldState g_wextra, g_offlam;
+    FloatField(app, x, y, "Leads:", &g_wextra, &app->diode_opt.wire_extra_m, 0.05f, 0.0f, 5.0f, "m per diode + span");
+    y += 24;
+    FloatField(app, x, y, "Off-lam.:", &g_offlam, &app->diode_opt.offlam_m, 0.1f, 0.0f, 10.0f, "m extra (TO-263)");
     y += 24;
     // Diodes join cells in one row or column (this close to the line), or string neighbours
     static FloatFieldState g_linetol, g_maxlen;

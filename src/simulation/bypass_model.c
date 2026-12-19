@@ -184,8 +184,12 @@ static float GridInterp(const Grid *g, const float *arr, float x) {
 // Voltage of one diode segment at external current I, given G = voltage of its
 // contents as a function of the current through them. Reports whether the diode
 // conducts, the current through the contents, and the diode's leakage (A).
+float Diode_VfLoop(const DiodeModel *dm, float i, float tc, float fixed_vf, float r20) {
+    return Diode_Vf(dm, i, tc, fixed_vf) + i * r20 * (1.0f + 0.00393f * (tc - 20.0f));
+}
+
 static float SegmentEval(const Grid *g, const float *G, float I, const DiodeModel *dm, float fixed_vf, float tc,
-                         bool *cond, float *i_contents, float *leak) {
+                         float r20, bool *cond, float *i_contents, float *leak) {
     float gv = GridInterp(g, G, I);
     float vf_on = Diode_Vf(dm, 1e-6f, tc, fixed_vf);
     if (gv >= -vf_on) {
@@ -200,7 +204,7 @@ static float SegmentEval(const Grid *g, const float *G, float I, const DiodeMode
     float lo = 0, hi = I;
     for (int it = 0; it < 32; it++) {
         float mid = 0.5f * (lo + hi);
-        float f = GridInterp(g, G, mid) + Diode_Vf(dm, I - mid, tc, fixed_vf);
+        float f = GridInterp(g, G, mid) + Diode_VfLoop(dm, I - mid, tc, fixed_vf, r20);
         if (f > 0)
             lo = mid;
         else
@@ -210,7 +214,7 @@ static float SegmentEval(const Grid *g, const float *G, float I, const DiodeMode
     *cond = true;
     *leak = 0;
     *i_contents = ic;
-    return -Diode_Vf(dm, I - ic, tc, fixed_vf);
+    return -Diode_VfLoop(dm, I - ic, tc, fixed_vf, r20);
 }
 
 typedef struct {
@@ -332,7 +336,7 @@ void BypassSim_SolveString(const IVTrace *cells, const float *cell_temp, int n_c
         for (int k = 0; k < K; k++) {
             bool cond;
             float ic, lk;
-            Es[k] = SegmentEval(&g, Gs, k * g.di, dm, fixed_vf, seg_t[s], &cond, &ic, &lk);
+            Es[k] = SegmentEval(&g, Gs, k * g.di, dm, fixed_vf, seg_t[s], segs[sw[s].src].r_ohm, &cond, &ic, &lk);
         }
         for (int i = sw[s].start; i <= sw[s].end; i++)
             owner[i] = s;
@@ -389,10 +393,10 @@ void BypassSim_SolveString(const IVTrace *cells, const float *cell_temp, int n_c
         float I_in = cur[sw[s].start];
         bool cond;
         float ic, lk;
-        SegmentEval(&g, Gs, I_in, dm, fixed_vf, seg_t[s], &cond, &ic, &lk);
+        SegmentEval(&g, Gs, I_in, dm, fixed_vf, seg_t[s], segs[sw[s].src].r_ohm, &cond, &ic, &lk);
         if (cond) {
             float id = I_in - ic;
-            float pd = Diode_Vf(dm, id, seg_t[s], fixed_vf) * id;
+            float pd = Diode_VfLoop(dm, id, seg_t[s], fixed_vf, segs[sw[s].src].r_ohm) * id; // diode + wiring
             cond_w += pd;
             if (pd > max_diode)
                 max_diode = pd;
@@ -456,13 +460,13 @@ void BypassSim_CellGrid(const IVTrace *cell, const CellReverseModel *rev, float 
 }
 
 float BypassSim_SegmentVoltage(const float *G, float di, int k_count, float I, const DiodeModel *dm, float fixed_vf,
-                               float tc, float *cond_w, float *leak_w) {
+                               float tc, float r20, float *cond_w, float *leak_w) {
     Grid g = {k_count, di};
     bool cond;
     float ic, lk;
-    float v = SegmentEval(&g, G, I, dm, fixed_vf, tc, &cond, &ic, &lk);
+    float v = SegmentEval(&g, G, I, dm, fixed_vf, tc, r20, &cond, &ic, &lk);
     if (cond) {
-        if (cond_w) *cond_w += Diode_Vf(dm, I - ic, tc, fixed_vf) * (I - ic);
+        if (cond_w) *cond_w += Diode_VfLoop(dm, I - ic, tc, fixed_vf, r20) * (I - ic);
     } else if (leak_w) {
         *leak_w += lk * (v > 0 ? v : 0);
     }

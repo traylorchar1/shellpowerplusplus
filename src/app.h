@@ -256,6 +256,9 @@ typedef struct {
     float step_min;                          // time step (minutes, default 10)
     bool use_log;                            // follow the race plan (built-in or loaded) - the default
     bool use_weather;                        // NASA POWER clear-sky DNI/DHI/air temp along the route
+    // Run-time only (not saved): used by the optimiser's stability check
+    float heading_offset_deg;                // added to every road heading
+    int shade_rays;                          // shadow rays per cell: an n x n grid (0/1 = centre only)
 } RouteSimSettings;
 
 typedef struct {
@@ -295,6 +298,17 @@ typedef struct {
                              // across a single cell puts both on it); 0 = no limit (default)
     int max_diodes_per_lead; // diodes that may connect to one cell lead, 1-5 (default 2)
     bool cover_all;          // unused (the old cover-every-cell rule was removed); kept for DIODEOPT3
+    // Keep threshold: a diode must add this share of race energy (no diodes) to be placed or
+    // kept (percent, default 0.1 %). Replaces the old absolute min_gain_wh.
+    float min_gain_pct;
+    // Bypass-loop wiring (both sims): copper of wire_awg gauge (default 18 AWG) over the straight
+    // distance between the diode's two cells, plus wire_extra_m of leads (default 0.1 m), plus
+    // offlam_m for diode parts that cannot sit in the laminate (default 1.0 m, e.g. SM74611)
+    int wire_awg;
+    float wire_extra_m, offlam_m;
+    // Stability check: re-optimise with a 5-minute step, heading +/-2 deg and 3x3 shadow rays per
+    // cell; keep only diodes found in every run (default on)
+    bool stability;
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -592,6 +606,9 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
 // order (diodes starting there), else the lead after it (diodes ending there). A per-cell diode
 // flag counts on both leads. At most diode_opt.max_diodes_per_lead per lead.
 int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side);
+// Bypass-loop wiring resistance at 20 C (ohm) for a diode joining cells a and b (a == b: leads
+// only), from diode_opt.wire_awg / wire_extra_m / offlam_m and the selected diode model
+float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.

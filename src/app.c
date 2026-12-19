@@ -337,10 +337,12 @@ static int SolveStringPhysical(AppState *app, const CellString *str, const float
         if (so < 0 || eo < 0 || so >= str->cell_count || eo >= str->cell_count) continue;
         int a = order_to_idx[so < eo ? so : eo], b = order_to_idx[so > eo ? so : eo];
         if (a < 0 || b < 0) continue;
-        segs[ns++] = (DiodeSegment) {a, b};
+        segs[ns++] = (DiodeSegment) {a, b, DiodeLoopResistance(app, &app->cells[cell_indices[a]],
+                                                               &app->cells[cell_indices[b]])};
     }
     for (int i = 0; i < n && ns < BYPASS_MAX_SEGMENTS; i++) {
-        if (app->cells[cell_indices[i]].has_bypass_diode) segs[ns++] = (DiodeSegment) {i, i};
+        SolarCell *cl = &app->cells[cell_indices[i]];
+        if (cl->has_bypass_diode) segs[ns++] = (DiodeSegment) {i, i, DiodeLoopResistance(app, cl, cl)};
     }
 
     int dm = app->sim_settings.diode_model;
@@ -400,6 +402,20 @@ int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side) {
         if (input_side ? lo == order : hi == order) n++;
     }
     return n;
+}
+
+float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b) {
+    int awg = app->diode_opt.wire_awg;
+    if (awg < 0 || awg > 40) awg = 18;
+    float d_mm = 0.127f * powf(92.0f, (36.0f - awg) / 39.0f); // AWG diameter
+    float area_m2 = 3.14159265f * 0.25f * d_mm * d_mm * 1e-6f;
+    float len = app->diode_opt.wire_extra_m > 0 ? app->diode_opt.wire_extra_m : 0;
+    if (a != b)
+        len += Vector3Distance(CellGetWorldPosition(app, (SolarCell *)a), CellGetWorldPosition(app, (SolarCell *)b));
+    int dm = app->sim_settings.diode_model;
+    if (dm >= 0 && dm < DIODE_MODEL_COUNT && !DIODE_MODELS[dm].in_laminate && app->diode_opt.offlam_m > 0)
+        len += app->diode_opt.offlam_m; // to the part off the laminate and back
+    return 1.724e-8f * len / area_m2;
 }
 
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
@@ -723,6 +739,11 @@ void AppInit(AppState *app) {
     app->diode_opt.line_tol_mm = 10.0f; // diode ends within 10 mm of one row/column line
     app->diode_opt.cover_all = false;   // unused
     app->diode_opt.max_diodes_per_lead = 2;
+    app->diode_opt.min_gain_pct = 0.1f;  // keep threshold: 0.1 % of race energy
+    app->diode_opt.wire_awg = 18;        // bypass-loop wiring
+    app->diode_opt.wire_extra_m = 0.1f;
+    app->diode_opt.offlam_m = 1.0f;
+    app->diode_opt.stability = true;
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -4133,6 +4154,8 @@ bool SaveProject(AppState *app, const char *path) {
         fprintf(f, "DIODEOPT3 %.2f %.4f %d %d %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
                 app->diode_opt.max_leads_per_cell, app->diode_opt.cover_all ? 1 : 0,
                 app->diode_opt.max_diodes_per_lead);
+        fprintf(f, "DIODEOPT4 %.4f %d %.3f %.3f %d\n", app->diode_opt.min_gain_pct, app->diode_opt.wire_awg,
+                app->diode_opt.wire_extra_m, app->diode_opt.offlam_m, app->diode_opt.stability ? 1 : 0);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4212,6 +4235,11 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.max_leads_per_cell = 0;
     app->diode_opt.cover_all = false;
     app->diode_opt.max_diodes_per_lead = 2;
+    app->diode_opt.min_gain_pct = 0.1f;  // keep threshold: 0.1 % of race energy
+    app->diode_opt.wire_awg = 18;        // bypass-loop wiring
+    app->diode_opt.wire_extra_m = 0.1f;
+    app->diode_opt.offlam_m = 1.0f;
+    app->diode_opt.stability = true;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4325,6 +4353,11 @@ bool LoadProject(AppState *app, const char *path) {
             sscanf(line + 10, "%d %f %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh,
                    &app->diode_opt.touch_gap_mm);
             if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
+        } else if (strncmp(line, "DIODEOPT4 ", 10) == 0) {
+            int stab = 1;
+            sscanf(line + 10, "%f %d %f %f %d", &app->diode_opt.min_gain_pct, &app->diode_opt.wire_awg,
+                   &app->diode_opt.wire_extra_m, &app->diode_opt.offlam_m, &stab);
+            app->diode_opt.stability = stab != 0;
         } else if (strncmp(line, "DIODEOPT3 ", 10) == 0) {
             int cover = 1;
             sscanf(line + 10, "%f %f %d %d %d", &app->diode_opt.line_tol_mm, &app->diode_opt.max_len_m,

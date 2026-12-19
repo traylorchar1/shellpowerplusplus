@@ -60,7 +60,12 @@ typedef struct {
 
 typedef struct {
     int start_idx, end_idx; // inclusive cell indices in string order
+    float r_ohm;            // bypass-loop wiring resistance at 20 C (ohm): adds I*R(T) to the
+                            // diode's drop while it conducts (copper, +0.393 %/C)
 } DiodeSegment;
+
+// Diode drop plus its wiring: Vf(i, tc) + i * r20 * (1 + 0.00393 * (tc - 20))
+float Diode_VfLoop(const DiodeModel *dm, float i, float tc, float fixed_vf, float r20);
 
 // Per-string details at the chosen (gross) maximum power point
 typedef struct {
@@ -97,7 +102,8 @@ void BypassSim_CellGrid(const IVTrace *cell, const CellReverseModel *rev, float 
 // Voltage of one diode segment at external current I, given G[k] = summed voltage of
 // the cells it spans on the same grid. Adds the diode's conduction (W) and leakage
 // (W) losses at that current to *cond_w / *leak_w when non-NULL.
+// r20: the diode's bypass-loop wiring resistance at 20 C (ohm), as in DiodeSegment.
 float BypassSim_SegmentVoltage(const float *G, float di, int k_count, float I, const DiodeModel *dm, float fixed_vf,
-                               float tc, float *cond_w, float *leak_w);
+                               float tc, float r20, float *cond_w, float *leak_w);
 
 #endif // BYPASS_MODEL_H

@@ -435,7 +435,7 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
     s.month = m;
     s.day = d;
     s.hour = hour;
-    s.heading = heading;
+    s.heading = heading + app->route_settings.heading_offset_deg;
     s.tz_hours = app->route_settings.tz_hours;
     float alt, az;
     Vector3 sun = CalculateSunDirection(&s, &alt, &az); // already in the car frame
@@ -458,27 +458,40 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
         sun = r;
     }
 
+    int g = app->route_settings.shade_rays > 1 ? app->route_settings.shade_rays : 1;
+    if (g > 5) g = 5;
     for (int c = 0; c < app->cell_count; c++) {
         SolarCell *cell = &app->cells[c];
         Vector3 pos = CellGetWorldPosition(app, cell);
         Vector3 n = CellGetWorldNormal(app, cell);
         float facing = Vector3DotProduct(n, sun);
-        bool shaded = true;
+        float lit = 0; // share of the cell in direct sun (g x g grid of rays; 1 ray = centre)
         if (facing > 0) {
-            Ray ray = {Vector3Add(pos, Vector3Scale(n, 0.01f)), sun};
-            RayCollision hit = VehicleRaycast(app, ray);
-            shaded = (hit.hit && hit.distance > 0.02f);
+            Vector3 tu = CellGetWorldTangent(app, cell), tv = Vector3Normalize(Vector3CrossProduct(n, tu));
+            int hits = 0;
+            for (int iu = 0; iu < g; iu++)
+                for (int iv = 0; iv < g; iv++) {
+                    float fu = g > 1 ? ((iu + 0.5f) / g - 0.5f) * app->cell.width : 0;
+                    float fv = g > 1 ? ((iv + 0.5f) / g - 0.5f) * app->cell.height : 0;
+                    Vector3 o = Vector3Add(pos, Vector3Add(Vector3Scale(tu, fu), Vector3Scale(tv, fv)));
+                    Ray ray = {Vector3Add(o, Vector3Scale(n, 0.01f)), sun};
+                    RayCollision hit = VehicleRaycast(app, ray);
+                    hits += (hit.hit && hit.distance > 0.02f);
+                }
+            lit = 1.0f - (float)hits / (g * g);
         }
+        bool shaded = lit < 0.5f;
         if (ctx->shaded) ctx->shaded[c] = shaded;
         float up = -n.x * sinf(roll) + n.y * cosf(roll); // sky view of the (tilted) cell
         if (up > 1) up = 1;
         if (up < -1) up = -1;
         if (wx) {
             // Beam on the cell + isotropic sky diffuse + ground reflection (albedo 0.2)
-            float beam = shaded ? 0 : dni * (facing > 0 ? facing : 0);
+            float beam = lit * dni * (facing > 0 ? facing : 0);
             ctx->poa[c] = beam + dhi * 0.5f * (1 + up) + 0.2f * ghi * 0.5f * (1 - up);
         } else {
-            ctx->poa[c] = ComputeCellIrradiance(app->sim_settings.irradiance, alt, facing, shaded, up);
+            ctx->poa[c] = lit * ComputeCellIrradiance(app->sim_settings.irradiance, alt, facing, false, up) +
+                          (1 - lit) * ComputeCellIrradiance(app->sim_settings.irradiance, alt, facing, true, up);
         }
     }
     return alt;

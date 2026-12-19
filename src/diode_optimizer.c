@@ -8,16 +8,22 @@
 //    any run of cells' summed voltage is one subtraction.
 // 3. Greedy: every string starts with no diodes. Each step adds the single diode with
 //    the largest race-energy gain, anywhere allowed - including inside an existing diode
-//    (nested) - until nothing gains diode_opt.min_gain_wh or the budget is used. Each
-//    diode joins two cells of the string in one row or column, or next to each other in
-//    the string (CellsDiodePair), within the length and leads-per-cell limits, and spans
-//    no more cells than its
-//    reverse-voltage rating allows. Strings
-//    are coupled only through the shared budget (each has its own MPPT).
-// 4. Clean-up: remove diodes that later ones made useless, then fill again.
-// Energies use the same physics as the route sim (bypass_model.c, wiring resistance,
-// MPPT model) on a coarser current grid; the final layout is re-run through the normal
-// route sim for the reported numbers.
+//    (nested) - until nothing gains the keep threshold (diode_opt.min_gain_pct of the
+//    no-diode race energy) or the budget is used. Each diode joins two cells of the string
+//    in one row or column, or next to each other in the string (CellsDiodePair), within
+//    the length, leads-per-cell and diodes-per-lead limits, and spans no more cells than
+//    its reverse-voltage rating allows. Strings are coupled only through the shared budget
+//    (each has its own MPPT).
+// 4. Clean-up: remove any diode whose removal now loses less than the keep threshold,
+//    then fill again.
+// 5. Stability check (diode_opt.stability): repeat 1-4 with a 5-minute step, heading +2
+//    and -2 deg, and a 3x3 grid of shadow rays per cell; keep only the diodes (same cell
+//    range) found in every run.
+// This is a greedy heuristic, not a global search: the layout is a good one, not a proven
+// optimum, and its exact cell ranges should not be read as optimal.
+// Energies use the same physics as the route sim (bypass_model.c, string and bypass-loop
+// wiring resistance, MPPT model) on a coarser current grid; the final layout is re-run
+// through the normal route sim for the reported numbers.
 
 #include <math.h>
 #include <stdio.h>
@@ -29,7 +35,6 @@
 
 #define OPT_K 80
 #define OPT_MAX_IV MAX_BYPASS_DIODES // diodes per string
-#define OPT_EPS_WH 0.01f // gains below this are noise
 
 //------------------------------------------------------------------------------
 // Step cache (filled by the route sim through a sink)
@@ -87,6 +92,7 @@ typedef struct {
     float e_none; // with no diodes
     float sun_min, sun_max;
     unsigned char *touch; // n x n: a diode may join cells p and q (CellsDiodePair)
+    float *r20;           // n x n: bypass-loop wiring resistance of a diode over p..q (ohm, 20 C)
     int n_pairs;
     Iv iv[OPT_MAX_IV];
     int niv;
@@ -143,7 +149,8 @@ static void DiodeClamp(const OptCtx *oc, const StrOpt *so, int t, int a, int b, 
     float tc = (T[b + 1] - T[a]) / (float)(b - a + 1);
     float di = so->di[t];
     for (int k = 0; k < OPT_K; k++)
-        out[k] = BypassSim_SegmentVoltage(G, di, OPT_K, k * di, oc->dm, oc->fixed_vf, tc, NULL, NULL);
+        out[k] = BypassSim_SegmentVoltage(G, di, OPT_K, k * di, oc->dm, oc->fixed_vf, tc,
+                                          so->r20[(size_t)a * so->n + b], NULL, NULL);
 }
 
 // What diode i changes versus loose cells: D = E - Raw (added to its parent's contents)
@@ -350,6 +357,7 @@ static int Nested(const StrOpt *so) {
 static void FreeStr(StrOpt *so) {
     free(so->cell);
     free(so->touch);
+    free(so->r20);
     free(so->pref);
     free(so->tpref);
     free(so->di);
@@ -383,50 +391,57 @@ typedef struct {
 
 static int CmpOrd(const void *a, const void *b) { return ((const OrdCell *)a)->ord - ((const OrdCell *)b)->ord; }
 
-void RunDiodeOptimizer(AppState *app) {
+// One optimisation scenario: the race traced with the current route settings, every
+// wired string prepared, and the greedy + clean-up run on it.
+typedef struct {
+    StrOpt *so;
+    int ns;
+    float *w; // step lengths (h), referenced by oc
+    OptCtx oc;
+    float e0;           // race energy with no diodes (Wh, model)
+    int total, dropped; // diodes placed; removed by clean-up
+    int curve_n[MAX_BYPASS_DIODES + 4];
+    float curve_e[MAX_BYPASS_DIODES + 4];
+    int nc;
+    float first_best;
+} Scenario;
+
+static void FreeScenario(Scenario *sc) {
+    for (int i = 0; i < sc->ns; i++)
+        FreeStr(&sc->so[i]);
+    free(sc->so);
+    free(sc->w);
+    sc->so = NULL;
+    sc->w = NULL;
+    sc->ns = 0;
+}
+
+// Trace the race and build every string's caches. Returns 0 ok, 1 cancelled / no daylight,
+// 2 out of memory.
+static int PrepScenario(AppState *app, const DiodeModel *dm, int max_seg, const char *label, Scenario *sc) {
+    RouteSimSettings *rs = &app->route_settings;
+    memset(sc, 0, sizeof(*sc));
     int wired = 0;
     for (int s = 0; s < app->string_count; s++)
         if (app->strings[s].cell_count >= 2) wired++;
-    if (app->cell_count == 0 || !app->mesh_loaded || wired == 0) {
-        SetStatus(app, "Diode optimiser: wire at least one string of 2+ cells first (Wire tab)");
-        snprintf(app->diode_opt_report, sizeof(app->diode_opt_report),
-                 "Nothing to optimise: no wired strings.\nWire the array in the Wire tab first.\n");
-        return;
-    }
-    RouteSimSettings *rs = &app->route_settings;
-    int dmi = app->sim_settings.diode_model;
-    if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
-    const DiodeModel *dm = &DIODE_MODELS[dmi];
-    int budget = app->diode_opt.max_diodes;
-    if (budget > MAX_BYPASS_DIODES) budget = MAX_BYPASS_DIODES;
-    if (budget < 0) budget = 0;
-    float min_gain = app->diode_opt.min_gain_wh > 0.05f ? app->diode_opt.min_gain_wh : 0.05f;
-
-    // 1. Cache the race's per-cell irradiance
     StepCache cache = {app->cell_count, 0, 0, NULL, NULL, NULL};
     RouteSimResults dummy;
     if (!RouteSimCore(app, rs->use_log ? false : rs->use_profile, rs->use_log ? 0 : rs->speed_kmh, &dummy,
-                      "Diode optimiser: tracing the race (esc)", true, CacheSink, &cache) ||
+                      TextFormat("Diode optimiser: tracing the race%s (esc)", label), true, CacheSink, &cache) ||
         cache.steps == 0) {
         free(cache.poa);
         free(cache.w);
         free(cache.amb);
-        SetStatus(app, cache.steps == 0 ? "Diode optimiser: no daylight steps" : "Diode optimiser cancelled");
-        return;
+        return 1;
     }
-
+    sc->w = cache.w;
+    sc->oc = (OptCtx) {app,     dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell,
+                       app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1};
     CellPreset *preset = &app->cell;
     CellReverseModel rev = {app->sim_settings.rev_rsh, app->sim_settings.rev_vbr, app->sim_settings.rev_a,
                             app->sim_settings.rev_m};
 
-    // Longest segment the diode's reverse rating allows (cold-morning Voc at 10 C)
-    float voc_cold = preset->voc * (1.0f + 0.0027f * 15.0f);
-    int max_seg = dm->vr_max < 1e6f ? (int)floorf(dm->vr_max / voc_cold) : 100000;
-    if (max_seg < 1) max_seg = 1;
-    OptCtx oc = {app,     dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell,
-                 app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1};
-
-    // 2. Per-string caches (cells in series order, whatever gaps the order numbers have)
+    // Per-string caches (cells in series order, whatever gaps the order numbers have)
     StrOpt *so = (StrOpt *)calloc(app->string_count, sizeof(StrOpt));
     OrdCell *oc_buf = (OrdCell *)malloc(app->cell_count * sizeof(OrdCell));
     int ns = 0;
@@ -446,13 +461,17 @@ void RunDiodeOptimizer(AppState *app) {
             o->cell[i] = oc_buf[i].c;
         o->n = n;
         o->touch = (unsigned char *)calloc((size_t)n * n, 1);
-        if (o->touch && o->cell) {
+        o->r20 = (float *)calloc((size_t)n * n, sizeof(float));
+        if (o->touch && o->cell && o->r20) {
             for (int p = 0; p < n; p++)
-                for (int q = p + 1; q < n; q++)
-                    if (CellsDiodePair(app, &app->cells[o->cell[p]], &app->cells[o->cell[q]], q == p + 1)) {
+                for (int q = p; q < n; q++) {
+                    SolarCell *cp = &app->cells[o->cell[p]], *cq = &app->cells[o->cell[q]];
+                    o->r20[(size_t)p * n + q] = DiodeLoopResistance(app, cp, cq);
+                    if (q > p && CellsDiodePair(app, cp, cq, q == p + 1)) {
                         o->touch[(size_t)p * n + q] = o->touch[(size_t)q * n + p] = 1;
                         o->n_pairs++;
                     }
+                }
         }
         o->steps = cache.steps;
         o->wire_r = StringWiringResistance(app, str, NULL);
@@ -460,7 +479,7 @@ void RunDiodeOptimizer(AppState *app) {
         o->tpref = (float *)malloc((size_t)cache.steps * (n + 1) * sizeof(float));
         o->di = (float *)malloc(cache.steps * sizeof(float));
         o->Vtot = (float *)malloc((size_t)cache.steps * OPT_K * sizeof(float));
-        if (!o->cell || !o->touch || !o->pref || !o->tpref || !o->di || !o->Vtot) {
+        if (!o->cell || !o->touch || !o->r20 || !o->pref || !o->tpref || !o->di || !o->Vtot) {
             oom = true;
             FreeStr(o);
             break;
@@ -500,100 +519,228 @@ void RunDiodeOptimizer(AppState *app) {
         }
         free(sun);
         o->niv = 0;
-        RecomputeTop(&oc, o);
+        RecomputeTop(&sc->oc, o);
         o->e_none = o->energy;
         ns++;
-        Progress(app, "Diode optimiser: preparing strings (esc)", TextFormat("string %d/%d", ns, wired),
-                 (float)ns / wired);
+        Progress(app, TextFormat("Diode optimiser: preparing strings%s (esc)", label),
+                 TextFormat("string %d/%d", ns, wired), (float)ns / wired);
     }
     free(cache.poa);
     free(cache.amb);
     free(oc_buf);
+    sc->so = so;
+    sc->ns = ns;
     if (oom) {
-        for (int i = 0; i < ns; i++)
-            FreeStr(&so[i]);
-        free(so);
-        free(cache.w);
-        SetStatus(app, "Diode optimiser: out of memory (try a longer time step)");
-        return;
+        FreeScenario(sc);
+        return 2;
     }
-
-    float e0 = 0;
     for (int i = 0; i < ns; i++)
-        e0 += so[i].energy;
+        sc->e0 += so[i].energy;
+    return 0;
+}
 
-    // 3. Greedy placement: add the diode with the largest race-energy gain, anywhere
-    //    allowed (nested inside another diode included), until nothing gains min_gain
-    //    or the budget is used. 4. Then drop diodes that later additions made useless
-    //    and fill again, until the set stops changing.
-    int total = 0;
-    int curve_n[MAX_BYPASS_DIODES + 4];
-    float curve_e[MAX_BYPASS_DIODES + 4];
-    int nc = 0;
-    curve_n[nc] = 0;
-    curve_e[nc++] = e0;
-    float first_best = -1e30f; // best single diode from none (diagnostics)
+// Greedy placement + clean-up on a prepared scenario. Returns false if cancelled.
+static bool GreedyScenario(AppState *app, Scenario *sc, int budget, float thresh, const char *label) {
+    StrOpt *so = sc->so;
+    int ns = sc->ns;
+    OptCtx *oc = &sc->oc;
+    sc->nc = 0;
+    sc->curve_n[sc->nc] = 0;
+    sc->curve_e[sc->nc++] = sc->e0;
+    sc->first_best = -1e30f;
     bool cancelled = false;
     for (int i = 0; i < ns && !cancelled; i++) {
-        Progress(app, "Diode optimiser: scoring first diodes (esc)", TextFormat("string %d/%d", i + 1, ns),
-                 (float)i / ns);
-        BestInsert(&oc, &so[i]);
-        if (so[i].cand_p >= 0 && so[i].cand_gain > first_best) first_best = so[i].cand_gain;
+        Progress(app, TextFormat("Diode optimiser: scoring first diodes%s (esc)", label),
+                 TextFormat("string %d/%d", i + 1, ns), (float)i / ns);
+        BestInsert(oc, &so[i]);
+        if (so[i].cand_p >= 0 && so[i].cand_gain > sc->first_best) sc->first_best = so[i].cand_gain;
         cancelled = Cancelled();
     }
-    int dropped = 0;
     for (int round = 0; round < 4 && !cancelled; round++) {
         int added = 0;
-        while (!cancelled && total < budget) {
+        while (!cancelled && sc->total < budget) {
             int bi = -1;
             float best = -1e30f;
             for (int i = 0; i < ns; i++) {
-                if (!so[i].cand_ok) BestInsert(&oc, &so[i]);
+                if (!so[i].cand_ok) BestInsert(oc, &so[i]);
                 if (so[i].cand_p >= 0 && so[i].cand_gain > best) best = so[i].cand_gain, bi = i;
             }
-            if (bi < 0 || best < min_gain) break;
-            if (!InsertDiode(&oc, &so[bi], so[bi].cand_p, so[bi].cand_q)) {
+            if (bi < 0 || best < thresh) break;
+            if (!InsertDiode(oc, &so[bi], so[bi].cand_p, so[bi].cand_q)) {
                 so[bi].cand_p = -1; // could not store it: stop offering it
                 continue;
             }
-            total++;
+            sc->total++;
             added++;
             float et = 0;
             for (int i = 0; i < ns; i++)
                 et += so[i].energy;
-            if (nc < MAX_BYPASS_DIODES + 4) {
-                curve_n[nc] = total;
-                curve_e[nc++] = et;
+            if (sc->nc < MAX_BYPASS_DIODES + 4) {
+                sc->curve_n[sc->nc] = sc->total;
+                sc->curve_e[sc->nc++] = et;
             }
-            Progress(app, "Diode optimiser: placing diodes (esc)",
-                     TextFormat("%d diodes, %+.0f Wh vs no diodes", total, et - e0),
-                     (float)total / (budget > 0 ? budget : 1));
+            Progress(app, TextFormat("Diode optimiser: placing diodes%s (esc)", label),
+                     TextFormat("%d diodes, %+.0f Wh vs no diodes", sc->total, et - sc->e0),
+                     (float)sc->total / (budget > 0 ? budget : 1));
             cancelled = Cancelled();
         }
-        // Clean-up: remove any diode the string now does as well or better without
+        // Clean-up: remove any diode whose removal now loses less than the keep threshold
         int removed = 0;
         for (int i = 0; i < ns && !cancelled; i++) {
             for (int x = 0; x < so[i].niv;) {
-                if (RemoveEnergy(&oc, &so[i], x) > so[i].energy - OPT_EPS_WH) {
-                    RemoveDiode(&oc, &so[i], x);
+                if (RemoveEnergy(oc, &so[i], x) > so[i].energy - thresh) {
+                    RemoveDiode(oc, &so[i], x);
                     removed++;
-                    total--;
+                    sc->total--;
                 } else {
                     x++;
                 }
             }
         }
-        dropped += removed;
-        if (removed == 0 && added == 0) break;
+        sc->dropped += removed;
         if (removed == 0) break; // nothing freed: another fill would find the same
+        (void)added;
     }
-    if (cancelled) {
-        for (int i = 0; i < ns; i++)
-            FreeStr(&so[i]);
-        free(so);
-        free(cache.w);
+    return !cancelled;
+}
+
+// Does scenario v hold a diode over the same cells (string s, positions a..b)?
+static bool ScenarioHas(const Scenario *v, int sid, int a, int b) {
+    for (int i = 0; i < v->ns; i++) {
+        if (v->so[i].sid != sid) continue;
+        for (int j = 0; j < v->so[i].niv; j++)
+            if (v->so[i].iv[j].a == a && v->so[i].iv[j].b == b) return true;
+    }
+    return false;
+}
+
+void RunDiodeOptimizer(AppState *app) {
+    int wired = 0;
+    for (int s = 0; s < app->string_count; s++)
+        if (app->strings[s].cell_count >= 2) wired++;
+    if (app->cell_count == 0 || !app->mesh_loaded || wired == 0) {
+        SetStatus(app, "Diode optimiser: wire at least one string of 2+ cells first (Wire tab)");
+        snprintf(app->diode_opt_report, sizeof(app->diode_opt_report),
+                 "Nothing to optimise: no wired strings.\nWire the array in the Wire tab first.\n");
+        return;
+    }
+    RouteSimSettings *rs = &app->route_settings;
+    int dmi = app->sim_settings.diode_model;
+    if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
+    const DiodeModel *dm = &DIODE_MODELS[dmi];
+    int budget = app->diode_opt.max_diodes;
+    if (budget > MAX_BYPASS_DIODES) budget = MAX_BYPASS_DIODES;
+    if (budget < 0) budget = 0;
+
+    // Longest segment the diode's reverse rating allows (cold-morning Voc at 10 C)
+    float voc_cold = app->cell.voc * (1.0f + 0.0027f * 15.0f);
+    int max_seg = dm->vr_max < 1e6f ? (int)floorf(dm->vr_max / voc_cold) : 100000;
+    if (max_seg < 1) max_seg = 1;
+
+    // 1-2. Base scenario
+    Scenario base;
+    int pr = PrepScenario(app, dm, max_seg, "", &base);
+    if (pr) {
+        SetStatus(app, pr == 2 ? "Diode optimiser: out of memory (try a longer time step)"
+                               : "Diode optimiser cancelled (or no daylight steps)");
+        return;
+    }
+    StrOpt *so = base.so;
+    int ns = base.ns;
+    OptCtx oc = base.oc;
+    float e0 = base.e0;
+    float pct = app->diode_opt.min_gain_pct > 0 ? app->diode_opt.min_gain_pct : 0.1f;
+    float min_gain = pct / 100.0f * e0;
+    if (min_gain < 0.5f) min_gain = 0.5f;
+
+    // 3-4. Greedy placement and clean-up
+    if (!GreedyScenario(app, &base, budget, min_gain, "")) {
+        FreeScenario(&base);
         SetStatus(app, "Diode optimiser cancelled (diodes unchanged)");
         return;
+    }
+    int total = base.total, dropped = base.dropped, nc = base.nc;
+    int *curve_n = base.curve_n;
+    float *curve_e = base.curve_e;
+    float first_best = base.first_best;
+    bool cancelled = false;
+
+    // 5. Stability check: re-run under perturbed scenarios, keep diodes found in all of them
+    static const char *var_name[4] = {"5-min step", "heading +2 deg", "heading -2 deg", "3x3 rays per cell"};
+    int var_count[4] = {-1, -1, -1, -1};
+    int unstable = 0, base_total = total, pruned = 0;
+    char dropped_list[512] = "";
+    int dl = 0;
+    if (app->diode_opt.stability && total > 0) {
+        static bool keep[64][OPT_MAX_IV];
+        for (int i = 0; i < ns; i++)
+            for (int j = 0; j < so[i].niv; j++)
+                keep[i][j] = true;
+        RouteSimSettings saved = *rs;
+        for (int v = 0; v < 4 && !cancelled; v++) {
+            *rs = saved;
+            if (v == 0) rs->step_min = saved.step_min > 5 ? 5 : (saved.step_min > 2 ? saved.step_min / 2 : 1);
+            if (v == 1) rs->heading_offset_deg = 2.0f;
+            if (v == 2) rs->heading_offset_deg = -2.0f;
+            if (v == 3) rs->shade_rays = 3;
+            const char *label = TextFormat(" - check %d/4: %s", v + 1, var_name[v]);
+            char lab[96];
+            snprintf(lab, sizeof(lab), "%s", label);
+            Scenario sv;
+            int r = PrepScenario(app, dm, max_seg, lab, &sv);
+            if (r) {
+                cancelled = (r == 1);
+                break;
+            }
+            if (!GreedyScenario(app, &sv, budget, min_gain, lab)) {
+                FreeScenario(&sv);
+                cancelled = true;
+                break;
+            }
+            var_count[v] = sv.total;
+            for (int i = 0; i < ns && i < 64; i++)
+                for (int j = 0; j < so[i].niv; j++)
+                    if (keep[i][j] && !ScenarioHas(&sv, so[i].sid, so[i].iv[j].a, so[i].iv[j].b)) keep[i][j] = false;
+            FreeScenario(&sv);
+        }
+        *rs = saved;
+        if (cancelled) {
+            FreeScenario(&base);
+            SetStatus(app, "Diode optimiser cancelled (diodes unchanged)");
+            return;
+        }
+        // Drop the base layout's unstable diodes (removing keeps the set nested)
+        for (int i = 0; i < ns && i < 64; i++) {
+            int n0 = so[i].niv;
+            int a0[OPT_MAX_IV], b0[OPT_MAX_IV];
+            bool k0[OPT_MAX_IV];
+            for (int j = 0; j < n0; j++)
+                a0[j] = so[i].iv[j].a, b0[j] = so[i].iv[j].b, k0[j] = keep[i][j];
+            for (int j = 0; j < n0; j++) {
+                if (k0[j]) continue;
+                for (int x = 0; x < so[i].niv; x++)
+                    if (so[i].iv[x].a == a0[j] && so[i].iv[x].b == b0[j]) {
+                        if (dl < (int)sizeof(dropped_list) - 40)
+                            dl += snprintf(dropped_list + dl, sizeof(dropped_list) - dl, " S%d #%d-#%d",
+                                           app->strings[so[i].sid].id, a0[j] + 1, b0[j] + 1);
+                        RemoveDiode(&oc, &so[i], x);
+                        unstable++;
+                        total--;
+                        break;
+                    }
+            }
+        }
+        // A kept diode may have been worth the threshold only next to a dropped one
+        for (int i = 0; i < ns; i++)
+            for (int x = 0; x < so[i].niv;) {
+                if (RemoveEnergy(&oc, &so[i], x) > so[i].energy - min_gain) {
+                    RemoveDiode(&oc, &so[i], x);
+                    pruned++;
+                    total--;
+                } else {
+                    x++;
+                }
+            }
     }
     int nested = 0;
     for (int i = 0; i < ns; i++)
@@ -624,8 +771,13 @@ void RunDiodeOptimizer(AppState *app) {
                 app->sim_settings.mppt_vin_min, v);
         else
             REP("Check the MPPT and battery settings (advanced).\n");
+    } else if (total == 0 && base_total > 0) {
+        REP("Route energy %.0f Wh with no diodes\n", e0);
+        REP("The base run placed %d diodes, but none survived the stability check (5-min step, heading +/-2 deg, "
+            "3x3 rays) and the keep threshold (%.0f Wh): their gains are within the model's noise.\n",
+            base_total, min_gain);
     } else if (total == 0) {
-        REP("No diode placement raises route energy\nby %.1f Wh or more.\n", min_gain);
+        REP("No diode placement raises route energy\nby %.0f Wh (%.2f%% of the race) or more.\n", min_gain, pct);
         REP("Best single change: %+.1f Wh over the race\n", first_best > -1e29f ? first_best : 0.0f);
         float worst = 1.0f;
         for (int i = 0; i < ns; i++)
@@ -635,11 +787,22 @@ void RunDiodeOptimizer(AppState *app) {
     } else {
         REP("Route energy %.0f Wh (%+.0f vs no diodes)\n", e_opt, e_opt - e0);
         REP("%d diodes, %d of them nested inside another\n", total, nested);
+        REP("Kept only if worth >= %.0f Wh (%.2f%% of the race)\n", min_gain, pct);
+        if (app->diode_opt.stability) {
+            REP("Stability check: %d of %d diodes found in every run", total, base_total);
+            for (int v = 0; v < 4; v++)
+                if (var_count[v] >= 0) REP("%s %s: %d", v ? "," : " (", var_name[v], var_count[v]);
+            REP(")\n");
+            if (unstable)
+                REP("%d dropped as unstable (not found, with the same cells, in every run):%s\n", unstable,
+                    dropped_list);
+            if (pruned) REP("%d more removed: worth less than the threshold without the dropped ones\n", pruned);
+        }
         REP("Max %d cells per diode (%.0f V rating)\n", max_seg, dm->vr_max);
-        if (dropped) REP("Clean-up removed %d made useless by later ones\n", dropped);
+        if (dropped) REP("Clean-up removed %d worth less than the keep threshold\n", dropped);
         if (total >= budget) REP("Budget of %d used: raise it to try more\n", budget);
         // Gain curve: race energy after the greedy step that reached each diode count
-        REP("Gain by diode count (n: Wh):");
+        REP("Greedy search (a good layout, not a proven optimum). Base run, gain by diode count (n: Wh):");
         int marks[] = {0, 1, 2, 5, 10, 15, 20, 30, 40, 60, 80, 100};
         int last_printed = -1;
         for (int m = 0; m < (int)(sizeof(marks) / sizeof(marks[0])); m++) {
@@ -673,10 +836,7 @@ void RunDiodeOptimizer(AppState *app) {
     REP("Cell ranges: Wire tab > Export Spec Sheet\n");
 #undef REP
 
-    for (int i = 0; i < ns; i++)
-        FreeStr(&so[i]);
-    free(so);
-    free(cache.w);
+    FreeScenario(&base);
 
     // Full-resolution numbers for the new layout
     RunRouteSimulation(app);
