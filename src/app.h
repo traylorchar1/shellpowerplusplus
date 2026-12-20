@@ -621,10 +621,12 @@ int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side);
 float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b);
 // Longest diode span (m, cell centre to cell centre) the wiring cap allows; 1e9 = no cap
 float DiodeMaxSpanM(AppState *app);
-// Largest number of cells one diode may span and still keep a fully shaded cell inside it
+// Largest number of cells one diode may span and still keep any shaded cell inside it
 // at or below diode_opt.hotspot_max_w (uses Rev Vbr); 100000 = no hotspot limit
 int HotspotMaxCells(AppState *app);
-// Worst-case power (W) in a fully shaded cell whose smallest diode spans k cells
+// Worst-case power (W) in a shaded cell whose smallest diode spans k cells: the other k-1
+// cells push it into reverse (k-1)*Vmp + Vf, or Rev Vbr if lower, while it carries up to Imp.
+// The worst shading is partial (a fully shaded cell passes little current).
 float HotspotWorstW(AppState *app, int k);
 // Wired cells not protected: inside no diode, or only inside diodes of more than
 // HotspotMaxCells cells (per-cell diode flags count as 1-cell diodes)

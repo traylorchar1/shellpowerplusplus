@@ -805,7 +805,7 @@ void AppInit(AppState *app) {
     app->diode_opt.wire_extra_m = 0.1f;
     app->diode_opt.offlam_m = 1.0f;
     app->diode_opt.stability = true;
-    app->diode_opt.hotspot_max_w = 50.0f; // a fully shaded cell dissipates at most 50 W
+    app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
     app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
     app->diode_opt.max_len_m = 0.0f;    // no length limit
@@ -4307,7 +4307,7 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.wire_extra_m = 0.1f;
     app->diode_opt.offlam_m = 1.0f;
     app->diode_opt.stability = true;
-    app->diode_opt.hotspot_max_w = 50.0f; // a fully shaded cell dissipates at most 50 W
+    app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
     app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders

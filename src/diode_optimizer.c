@@ -7,7 +7,7 @@
 // 2. Per string, cache each step's cell voltages on a current grid as prefix sums, so
 //    any run of cells' summed voltage is one subtraction.
 // 3. Hotspot protection (ProtectString): per string, non-overlapping diodes covering every
-//    cell, each of at most HotspotMaxCells cells (a fully shaded cell then dissipates at most
+//    cell, each of at most HotspotMaxCells cells (a shaded cell then dissipates at most, whatever the shading,
 //    diode_opt.hotspot_max_w, using Rev Vbr), chosen by dynamic programming on stand-alone
 //    gain minus the keep threshold per diode. These diodes are locked.
 // 4. Extras (GreedyScenario): each step adds the single diode with the largest race-energy
@@ -868,7 +868,7 @@ void RunDiodeOptimizer(AppState *app) {
                 app->diode_opt.hotspot_max_w, app->sim_settings.rev_vbr, HotspotWorstW(app, 100000));
         else
             REP("Hotspot protection: %d diodes, every cell inside a diode of <= %d cells (worst case %.0f W in a "
-                "fully shaded cell; limit %.0f W, Rev Vbr %.1f V)\n",
+                "shaded cell, worst-case shading; limit %.0f W, Rev Vbr %.1f V)\n",
                 protect, kmax, HotspotWorstW(app, kmax), app->diode_opt.hotspot_max_w, app->sim_settings.rev_vbr);
         if (unprotected_strings)
             REP("WARNING: no protection layout fits the rules on%s (loosen Line tol., the wiring cap or Max "
