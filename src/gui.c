@@ -1272,6 +1272,16 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
                            "WARNING: car is sideways to the NOSE arrow, so the sun and canopy shadows are 90 deg off. "
                            "Turn it in the Import tab (Y -90/+90).\n");
         float vmp = MpptVinMinTooHigh(app);
+        if (wl < (int)sizeof(warn)) {
+            int unp = CountUnprotectedCells(app);
+            int k = HotspotMaxCells(app);
+            if (unp > 0)
+                wl += snprintf(warn + wl, sizeof(warn) - wl,
+                               k >= 100000 ? "%d wired cells have no bypass diode. Run Optimise bypass diodes.\n"
+                                           : "%d wired cells lack hotspot protection (no diode of <= %d cells around "
+                                             "them). Run Optimise bypass diodes.\n",
+                               unp, k);
+        }
         if (vmp > 0 && wl < (int)sizeof(warn))
             snprintf(warn + wl, sizeof(warn) - wl,
                      "WARNING: MPPT Vin min %.0f V is above your strings' ~%.0f V, so they give 0 W. "
@@ -1438,8 +1448,32 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Keep >=:", &g_mingain, &app->diode_opt.min_gain_pct, 0.05f, 0.0f, 5.0f, "% of race energy");
     y += 24;
-    GuiCheckBox((Rectangle) {x, y + 2, 16, 16}, "Stability check (5-min step, +/-2 deg, 3x3 rays)",
-                &app->diode_opt.stability);
+    // Hotspot protection: every cell inside a diode small enough for this worst-case dissipation
+    static FloatFieldState g_hot, g_wmv;
+    FloatField(app, x, y, "Hotspot <=:", &g_hot, &app->diode_opt.hotspot_max_w, 5.0f, 0.0f, 500.0f, "W per cell");
+    y += 24;
+    {
+        int k = HotspotMaxCells(app);
+        GuiLabel((Rectangle) {x + 75, y, w - 75, 20},
+                 k >= 100000 ? TextFormat("no limit (Rev Vbr %.1f V caps it)", app->sim_settings.rev_vbr)
+                             : TextFormat("-> <= %d cells per diode (%.0f W)", k, HotspotWorstW(app, k)));
+        y += 22;
+    }
+    // Monte Carlo runs for the extra diodes
+    static bool mcEdit = false;
+    GuiLabel((Rectangle) {x, y, 75, 20}, "MC runs:");
+    if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.mc_runs, 0, 50, mcEdit)) mcEdit = !mcEdit;
+    if (mcEdit) app->gui_text_editing = true;
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "robustness (0 = off)");
+    y += 24;
+    // Shadow rays per cell (n x n grid), used by Route power and the optimiser
+    static bool raysEdit = false;
+    GuiLabel((Rectangle) {x, y, 75, 20}, "Shadow rays:");
+    if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->route_settings.shade_rays, 1, 5, raysEdit))
+        raysEdit = !raysEdit;
+    if (raysEdit) app->gui_text_editing = true;
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20},
+             TextFormat("%dx%d per cell", app->route_settings.shade_rays, app->route_settings.shade_rays));
     y += 24;
     // Bypass-loop wiring: gauge, lead allowance, extra run for parts off the laminate
     static bool awgEdit = false;
@@ -1453,6 +1487,13 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     y += 24;
     FloatField(app, x, y, "Off-lam.:", &g_offlam, &app->diode_opt.offlam_m, 0.1f, 0.0f, 10.0f, "m extra (TO-263)");
     y += 24;
+    // Wiring cap on diode length: span wire drop at Imp
+    FloatField(app, x, y, "Wire drop:", &g_wmv, &app->diode_opt.wire_max_mv, 10.0f, 0.0f, 1000.0f, "mV max at Imp");
+    y += 24;
+    GuiLabel((Rectangle) {x + 75, y, w - 75, 20},
+             DiodeMaxSpanM(app) > 1e8f ? "no length cap"
+                                       : TextFormat("-> diodes <= %.2f m cell to cell", DiodeMaxSpanM(app)));
+    y += 22;
     // Diodes join cells in one row or column (this close to the line), or string neighbours
     static FloatFieldState g_linetol, g_maxlen;
     FloatField(app, x, y, "Line tol.:", &g_linetol, &app->diode_opt.line_tol_mm, 1.0f, 0.0f, 200.0f, "mm off row/col");

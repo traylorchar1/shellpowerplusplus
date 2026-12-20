@@ -105,6 +105,7 @@ void RouteSimDefaults(RouteSimSettings *rs) {
     rs->step_min = 10.0f; // 10 min: follows sunrise/sunset and plan changes closely
     rs->use_log = true;     // follow the race plan
     rs->use_weather = true; // NASA POWER clear-sky weather
+    rs->shade_rays = 3;     // 3x3 shadow rays per cell: partial shadows at shadow edges
 }
 
 bool LoadRouteCSV(AppState *app, const char *path) {
@@ -487,8 +488,10 @@ static float StepIrradiance(AppState *app, StepCtx *ctx, float lat, float lon, i
         if (up < -1) up = -1;
         if (wx) {
             // Beam on the cell + isotropic sky diffuse + ground reflection (albedo 0.2)
-            float beam = lit * dni * (facing > 0 ? facing : 0);
-            ctx->poa[c] = beam + dhi * 0.5f * (1 + up) + 0.2f * ghi * 0.5f * (1 - up);
+            float ks = app->route_settings.dni_scale > 0 ? app->route_settings.dni_scale : 1.0f;
+            float kd = app->route_settings.dhi_scale > 0 ? app->route_settings.dhi_scale : 1.0f;
+            float beam = lit * ks * dni * (facing > 0 ? facing : 0);
+            ctx->poa[c] = beam + kd * dhi * 0.5f * (1 + up) + 0.2f * ghi * 0.5f * (1 - up);
         } else {
             ctx->poa[c] = lit * ComputeCellIrradiance(app->sim_settings.irradiance, alt, facing, false, up) +
                           (1 - lit) * ComputeCellIrradiance(app->sim_settings.irradiance, alt, facing, true, up);

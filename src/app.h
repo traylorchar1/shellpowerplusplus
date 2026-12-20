@@ -256,9 +256,10 @@ typedef struct {
     float step_min;                          // time step (minutes, default 10)
     bool use_log;                            // follow the race plan (built-in or loaded) - the default
     bool use_weather;                        // NASA POWER clear-sky DNI/DHI/air temp along the route
-    // Run-time only (not saved): used by the optimiser's stability check
+    int shade_rays;                          // shadow rays per cell: an n x n grid (default 3; 1 = centre)
+    // Run-time only (not saved): used by the optimiser's Monte Carlo runs
     float heading_offset_deg;                // added to every road heading
-    int shade_rays;                          // shadow rays per cell: an n x n grid (0/1 = centre only)
+    float dni_scale, dhi_scale;              // multiply direct / diffuse light (0 = 1)
 } RouteSimSettings;
 
 typedef struct {
@@ -306,9 +307,18 @@ typedef struct {
     // offlam_m for diode parts that cannot sit in the laminate (default 1.0 m, e.g. SM74611)
     int wire_awg;
     float wire_extra_m, offlam_m;
-    // Stability check: re-optimise with a 5-minute step, heading +/-2 deg and 3x3 shadow rays per
-    // cell; keep only diodes found in every run (default on)
-    bool stability;
+    bool stability;          // unused (old exact-match stability check); kept for DIODEOPT4
+    // Hotspot protection: every wired cell must lie inside a diode small enough that a fully
+    // shaded cell dissipates at most hotspot_max_w: Imp * min((k-1)*Vmp + Vf, Rev Vbr) for the
+    // smallest diode of k cells around it (default 50 W; see HotspotMaxCells)
+    float hotspot_max_w;
+    // Wiring cap on diode length: the span wire (cell to cell + leads) may drop at most this
+    // many mV at Imp (default 100 mV; 0 = no cap). Off-laminate runs are not part of the cap.
+    float wire_max_mv;
+    // Monte Carlo robustness runs for the extra (energy) diodes: heading +/-2 deg, direct and
+    // diffuse light and cell-to-cell Isc spread randomised; an extra diode stays only if it is
+    // worth the keep threshold in at least 90 % of runs (default 10; 0 = off)
+    int mc_runs;
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
@@ -609,6 +619,16 @@ int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side);
 // Bypass-loop wiring resistance at 20 C (ohm) for a diode joining cells a and b (a == b: leads
 // only), from diode_opt.wire_awg / wire_extra_m / offlam_m and the selected diode model
 float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b);
+// Longest diode span (m, cell centre to cell centre) the wiring cap allows; 1e9 = no cap
+float DiodeMaxSpanM(AppState *app);
+// Largest number of cells one diode may span and still keep a fully shaded cell inside it
+// at or below diode_opt.hotspot_max_w (uses Rev Vbr); 100000 = no hotspot limit
+int HotspotMaxCells(AppState *app);
+// Worst-case power (W) in a fully shaded cell whose smallest diode spans k cells
+float HotspotWorstW(AppState *app, int k);
+// Wired cells not protected: inside no diode, or only inside diodes of more than
+// HotspotMaxCells cells (per-cell diode flags count as 1-cell diodes)
+int CountUnprotectedCells(AppState *app);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.

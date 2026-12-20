@@ -369,6 +369,7 @@ bool CellsDiodePair(AppState *app, const SolarCell *a, const SolarCell *b, bool 
     float len;
     float off = CellLineOffsetMm(app, a, b, &len);
     if (!string_neighbours && off > app->diode_opt.line_tol_mm) return false;
+    if (len > DiodeMaxSpanM(app) + 1e-6f) return false; // wiring cap
     return app->diode_opt.max_len_m <= 0 || len <= app->diode_opt.max_len_m + 1e-6f;
 }
 
@@ -404,18 +405,74 @@ int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side) {
     return n;
 }
 
-float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b) {
+// Copper resistance of the bypass wire per metre at 20 C (ohm/m)
+static float BypassWireOhmPerM(AppState *app) {
     int awg = app->diode_opt.wire_awg;
     if (awg < 0 || awg > 40) awg = 18;
     float d_mm = 0.127f * powf(92.0f, (36.0f - awg) / 39.0f); // AWG diameter
-    float area_m2 = 3.14159265f * 0.25f * d_mm * d_mm * 1e-6f;
+    return 1.724e-8f / (3.14159265f * 0.25f * d_mm * d_mm * 1e-6f);
+}
+
+float DiodeMaxSpanM(AppState *app) {
+    if (app->diode_opt.wire_max_mv <= 0) return 1e9f;
+    float imp = app->cell.imp > 0 ? app->cell.imp : 1.0f;
+    float r_max = app->diode_opt.wire_max_mv * 1e-3f / imp;
+    float lead = app->diode_opt.wire_extra_m > 0 ? app->diode_opt.wire_extra_m : 0;
+    float m = r_max / BypassWireOhmPerM(app) - lead;
+    return m > 0 ? m : 0;
+}
+
+float HotspotWorstW(AppState *app, int k) {
+    int dmi = app->sim_settings.diode_model;
+    if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
+    float imp = app->cell.imp, vf = Diode_Vf(&DIODE_MODELS[dmi], imp, 25.0f, app->cell.bypass_v_drop);
+    float v = (k - 1) * app->cell.vmp + vf; // the other cells under the diode push it into reverse
+    float vbr = app->sim_settings.rev_vbr;
+    if (vbr > 0 && v > vbr) v = vbr; // ...until it breaks down
+    return imp * v;
+}
+
+int HotspotMaxCells(AppState *app) {
+    float lim = app->diode_opt.hotspot_max_w;
+    if (lim <= 0) return 100000;
+    if (HotspotWorstW(app, 100000) <= lim) return 100000; // breakdown caps it below the limit
+    int k = 1;
+    while (k < MAX_CELLS_PER_STRING && HotspotWorstW(app, k + 1) <= lim)
+        k++;
+    return k;
+}
+
+int CountUnprotectedCells(AppState *app) {
+    int kmax = HotspotMaxCells(app), n = 0;
+    for (int c = 0; c < app->cell_count; c++) {
+        SolarCell *cl = &app->cells[c];
+        if (cl->string_id < 0 || cl->has_bypass_diode) continue;
+        int best = 1 << 30; // smallest diode around the cell
+        for (int d = 0; d < app->bypass_diode_count; d++) {
+            BypassDiode *bd = &app->bypass_diodes[d];
+            if (bd->string_id != cl->string_id) continue;
+            int so = -1, eo = -1;
+            for (int k = 0; k < app->cell_count; k++) {
+                if (app->cells[k].id == bd->start_cell_id) so = app->cells[k].order_in_string;
+                if (app->cells[k].id == bd->end_cell_id) eo = app->cells[k].order_in_string;
+            }
+            if (so < 0 || eo < 0) continue;
+            int lo = so < eo ? so : eo, hi = so > eo ? so : eo;
+            if (cl->order_in_string >= lo && cl->order_in_string <= hi && hi - lo + 1 < best) best = hi - lo + 1;
+        }
+        if (best > kmax) n++;
+    }
+    return n;
+}
+
+float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b) {
     float len = app->diode_opt.wire_extra_m > 0 ? app->diode_opt.wire_extra_m : 0;
     if (a != b)
         len += Vector3Distance(CellGetWorldPosition(app, (SolarCell *)a), CellGetWorldPosition(app, (SolarCell *)b));
     int dm = app->sim_settings.diode_model;
     if (dm >= 0 && dm < DIODE_MODEL_COUNT && !DIODE_MODELS[dm].in_laminate && app->diode_opt.offlam_m > 0)
         len += app->diode_opt.offlam_m; // to the part off the laminate and back
-    return 1.724e-8f * len / area_m2;
+    return BypassWireOhmPerM(app) * len;
 }
 
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
@@ -482,8 +539,12 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
                      "in the string",
                      oa + 1, ob + 1, off);
         else
-            snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max diode length %.2f m)", oa + 1, ob + 1, len,
-                     app->diode_opt.max_len_m);
+        {
+            float cap = DiodeMaxSpanM(app);
+            if (app->diode_opt.max_len_m > 0 && app->diode_opt.max_len_m < cap) cap = app->diode_opt.max_len_m;
+            snprintf(why, why_len, "cells #%d and #%d are %.2f m apart (max %.2f m: wiring cap / Max length)", oa + 1,
+                     ob + 1, len, cap);
+        }
     }
     return false;
 }
@@ -744,6 +805,9 @@ void AppInit(AppState *app) {
     app->diode_opt.wire_extra_m = 0.1f;
     app->diode_opt.offlam_m = 1.0f;
     app->diode_opt.stability = true;
+    app->diode_opt.hotspot_max_w = 50.0f; // a fully shaded cell dissipates at most 50 W
+    app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
+    app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -4149,6 +4213,7 @@ bool SaveProject(AppState *app, const char *path) {
         if (app->route_path[0]) fprintf(f, "ROUTEPATH %s\n", app->route_path);
         if (app->route_log_path[0]) fprintf(f, "ROUTELOG %d %s\n", rs->use_log ? 1 : 0, app->route_log_path);
         fprintf(f, "ROUTEMODE %d %d %.1f\n", rs->use_log ? 1 : 0, rs->use_weather ? 1 : 0, rs->step_min);
+        fprintf(f, "ROUTESHADE %d\n", rs->shade_rays);
         fprintf(f, "DIODEOPT2 %d %.3f %.2f\n", app->diode_opt.max_diodes, app->diode_opt.min_gain_wh,
                 app->diode_opt.touch_gap_mm);
         fprintf(f, "DIODEOPT3 %.2f %.4f %d %d %d\n", app->diode_opt.line_tol_mm, app->diode_opt.max_len_m,
@@ -4156,6 +4221,8 @@ bool SaveProject(AppState *app, const char *path) {
                 app->diode_opt.max_diodes_per_lead);
         fprintf(f, "DIODEOPT4 %.4f %d %.3f %.3f %d\n", app->diode_opt.min_gain_pct, app->diode_opt.wire_awg,
                 app->diode_opt.wire_extra_m, app->diode_opt.offlam_m, app->diode_opt.stability ? 1 : 0);
+        fprintf(f, "DIODEOPT5 %.2f %.1f %d\n", app->diode_opt.hotspot_max_w, app->diode_opt.wire_max_mv,
+                app->diode_opt.mc_runs);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4240,6 +4307,9 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.wire_extra_m = 0.1f;
     app->diode_opt.offlam_m = 1.0f;
     app->diode_opt.stability = true;
+    app->diode_opt.hotspot_max_w = 50.0f; // a fully shaded cell dissipates at most 50 W
+    app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
+    app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4353,6 +4423,12 @@ bool LoadProject(AppState *app, const char *path) {
             sscanf(line + 10, "%d %f %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh,
                    &app->diode_opt.touch_gap_mm);
             if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
+        } else if (strncmp(line, "DIODEOPT5 ", 10) == 0) {
+            sscanf(line + 10, "%f %f %d", &app->diode_opt.hotspot_max_w, &app->diode_opt.wire_max_mv,
+                   &app->diode_opt.mc_runs);
+        } else if (strncmp(line, "ROUTESHADE ", 11) == 0) {
+            int g = 3;
+            if (sscanf(line + 11, "%d", &g) == 1 && g >= 1 && g <= 5) app->route_settings.shade_rays = g;
         } else if (strncmp(line, "DIODEOPT4 ", 10) == 0) {
             int stab = 1;
             sscanf(line + 10, "%f %d %f %f %d", &app->diode_opt.min_gain_pct, &app->diode_opt.wire_awg,
