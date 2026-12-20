@@ -315,13 +315,13 @@ typedef struct {
     // Wiring cap on diode length: the span wire (cell to cell + leads) may drop at most this
     // many mV at Imp (default 100 mV; 0 = no cap). Off-laminate runs are not part of the cap.
     float wire_max_mv;
-    // Monte Carlo robustness runs for the extra (energy) diodes: heading +/-2 deg, direct and
-    // diffuse light and cell-to-cell Isc spread randomised; an extra diode stays only if it is
-    // worth the keep threshold in at least 90 % of runs (default 10; 0 = off)
+    // Held-out Monte Carlo test: unseen randomised scenarios (heading +/-2 deg, direct and
+    // diffuse light, cell-to-cell Isc spread) that measure the final layout's gain vs no
+    // diodes: mean, 10th percentile, worst (default 10; 0 = off)
     int mc_runs;
-    // Optimiser method: 0 = short-diode DP (default: every cell in exactly one diode of at most
-    // dp_max_cells cells, default 5, scored on the mean of base + dp_scenarios randomised
-    // scenarios, default 3); 1 = greedy (longer and nested diodes, hotspot layout + extras)
+    // Optimiser: every cell in exactly one diode of at most dp_max_cells cells (default 5),
+    // scored on the mean of base + dp_scenarios randomised scenarios (default 3).
+    // method is legacy (always 0: the greedy method was removed); mc_runs = held-out test runs.
     int method;
     int dp_max_cells;
     int dp_scenarios;

@@ -1444,11 +1444,8 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     GuiLabel((Rectangle) {x, y, 55, 20}, "Diode:");
     GuiComboBox((Rectangle) {x + 55, y, w - 55, 20}, diodeNames, &app->sim_settings.diode_model);
     y += 24;
-    // Optimiser method: short-diode DP (every cell in one diode of <= N cells) or greedy
-    GuiLabel((Rectangle) {x, y, 75, 20}, "Method:");
-    GuiToggleGroup((Rectangle) {x + 75, y, (w - 75 - 2) / 2, 20}, "Short diodes;Greedy", &app->diode_opt.method);
-    y += 24;
-    if (app->diode_opt.method == 0) {
+    // Optimiser: every cell in exactly one diode of at most Max cells; scenarios averaged
+    {
         static bool dpLenEdit = false, dpScEdit = false;
         GuiLabel((Rectangle) {x, y, 75, 20}, "Max cells:");
         if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.dp_max_cells, 1, 12, dpLenEdit))
@@ -1483,7 +1480,7 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     GuiLabel((Rectangle) {x, y, 75, 20}, "MC runs:");
     if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.mc_runs, 0, 50, mcEdit)) mcEdit = !mcEdit;
     if (mcEdit) app->gui_text_editing = true;
-    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "robustness (0 = off)");
+    GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "held-out test (0 = off)");
     y += 24;
     // Shadow rays per cell (n x n grid), used by Route power and the optimiser
     static bool raysEdit = false;

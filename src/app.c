@@ -807,7 +807,7 @@ void AppInit(AppState *app) {
     app->diode_opt.stability = true;
     app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
-    app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
+    app->diode_opt.mc_runs = 10;          // held-out Monte Carlo test runs
     app->diode_opt.method = 0;            // short-diode DP
     app->diode_opt.dp_max_cells = 5;
     app->diode_opt.dp_scenarios = 3;
@@ -4314,7 +4314,7 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.stability = true;
     app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
-    app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
+    app->diode_opt.mc_runs = 10;          // held-out Monte Carlo test runs
     app->diode_opt.method = 0;            // short-diode DP
     app->diode_opt.dp_max_cells = 5;
     app->diode_opt.dp_scenarios = 3;
@@ -4434,7 +4434,7 @@ bool LoadProject(AppState *app, const char *path) {
         } else if (strncmp(line, "DIODEOPT6 ", 10) == 0) {
             sscanf(line + 10, "%d %d %d", &app->diode_opt.method, &app->diode_opt.dp_max_cells,
                    &app->diode_opt.dp_scenarios);
-            if (app->diode_opt.method < 0 || app->diode_opt.method > 1) app->diode_opt.method = 0;
+            app->diode_opt.method = 0; // the greedy method was removed
         } else if (strncmp(line, "DIODEOPT5 ", 10) == 0) {
             sscanf(line + 10, "%f %f %d", &app->diode_opt.hotspot_max_w, &app->diode_opt.wire_max_mv,
                    &app->diode_opt.mc_runs);
