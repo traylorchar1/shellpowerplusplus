@@ -1444,6 +1444,25 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     GuiLabel((Rectangle) {x, y, 55, 20}, "Diode:");
     GuiComboBox((Rectangle) {x + 55, y, w - 55, 20}, diodeNames, &app->sim_settings.diode_model);
     y += 24;
+    // Optimiser method: short-diode DP (every cell in one diode of <= N cells) or greedy
+    GuiLabel((Rectangle) {x, y, 75, 20}, "Method:");
+    GuiToggleGroup((Rectangle) {x + 75, y, (w - 75 - 2) / 2, 20}, "Short diodes;Greedy", &app->diode_opt.method);
+    y += 24;
+    if (app->diode_opt.method == 0) {
+        static bool dpLenEdit = false, dpScEdit = false;
+        GuiLabel((Rectangle) {x, y, 75, 20}, "Max cells:");
+        if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.dp_max_cells, 1, 12, dpLenEdit))
+            dpLenEdit = !dpLenEdit;
+        if (dpLenEdit) app->gui_text_editing = true;
+        GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "per diode");
+        y += 24;
+        GuiLabel((Rectangle) {x, y, 75, 20}, "Scenarios:");
+        if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.dp_scenarios, 0, 7, dpScEdit))
+            dpScEdit = !dpScEdit;
+        if (dpScEdit) app->gui_text_editing = true;
+        GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "random, + base");
+        y += 24;
+    }
     // Keep threshold: share of race energy a diode must add to be placed or kept
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Keep >=:", &g_mingain, &app->diode_opt.min_gain_pct, 0.05f, 0.0f, 5.0f, "% of race energy");

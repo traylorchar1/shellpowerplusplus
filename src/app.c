@@ -808,6 +808,9 @@ void AppInit(AppState *app) {
     app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
     app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
+    app->diode_opt.method = 0;            // short-diode DP
+    app->diode_opt.dp_max_cells = 5;
+    app->diode_opt.dp_scenarios = 3;
     app->diode_opt.max_len_m = 0.0f;    // no length limit
     app->diode_opt.max_leads_per_cell = 0; // no limit on diode leads per cell
     app->sim_settings.diode_model = 1; // PMEG045T100EPE reference Schottky
@@ -4223,6 +4226,8 @@ bool SaveProject(AppState *app, const char *path) {
                 app->diode_opt.wire_extra_m, app->diode_opt.offlam_m, app->diode_opt.stability ? 1 : 0);
         fprintf(f, "DIODEOPT5 %.2f %.1f %d\n", app->diode_opt.hotspot_max_w, app->diode_opt.wire_max_mv,
                 app->diode_opt.mc_runs);
+        fprintf(f, "DIODEOPT6 %d %d %d\n", app->diode_opt.method, app->diode_opt.dp_max_cells,
+                app->diode_opt.dp_scenarios);
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
@@ -4310,6 +4315,9 @@ bool LoadProject(AppState *app, const char *path) {
     app->diode_opt.hotspot_max_w = 50.0f; // a shaded cell dissipates at most 50 W, worst case
     app->diode_opt.wire_max_mv = 100.0f;  // diode span wire drops at most 100 mV at Imp
     app->diode_opt.mc_runs = 10;          // Monte Carlo runs for the extra diodes
+    app->diode_opt.method = 0;            // short-diode DP
+    app->diode_opt.dp_max_cells = 5;
+    app->diode_opt.dp_scenarios = 3;
     // ...and before DIODEMODEL with the default diode / reverse-bias placeholders
     app->sim_settings.diode_model = 1;
     app->sim_settings.rev_rsh = 20.0f;
@@ -4423,6 +4431,10 @@ bool LoadProject(AppState *app, const char *path) {
             sscanf(line + 10, "%d %f %f", &app->diode_opt.max_diodes, &app->diode_opt.min_gain_wh,
                    &app->diode_opt.touch_gap_mm);
             if (app->diode_opt.max_diodes == 100) app->diode_opt.max_diodes = MAX_BYPASS_DIODES; // old cap
+        } else if (strncmp(line, "DIODEOPT6 ", 10) == 0) {
+            sscanf(line + 10, "%d %d %d", &app->diode_opt.method, &app->diode_opt.dp_max_cells,
+                   &app->diode_opt.dp_scenarios);
+            if (app->diode_opt.method < 0 || app->diode_opt.method > 1) app->diode_opt.method = 0;
         } else if (strncmp(line, "DIODEOPT5 ", 10) == 0) {
             sscanf(line + 10, "%f %f %d", &app->diode_opt.hotspot_max_w, &app->diode_opt.wire_max_mv,
                    &app->diode_opt.mc_runs);

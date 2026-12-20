@@ -319,6 +319,12 @@ typedef struct {
     // diffuse light and cell-to-cell Isc spread randomised; an extra diode stays only if it is
     // worth the keep threshold in at least 90 % of runs (default 10; 0 = off)
     int mc_runs;
+    // Optimiser method: 0 = short-diode DP (default: every cell in exactly one diode of at most
+    // dp_max_cells cells, default 5, scored on the mean of base + dp_scenarios randomised
+    // scenarios, default 3); 1 = greedy (longer and nested diodes, hotspot layout + extras)
+    int method;
+    int dp_max_cells;
+    int dp_scenarios;
 } DiodeOptSettings;
 
 typedef struct TimeSimResults {
