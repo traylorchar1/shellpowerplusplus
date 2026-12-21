@@ -1273,6 +1273,12 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
                            "Turn it in the Import tab (Y -90/+90).\n");
         float vmp = MpptVinMinTooHigh(app);
         if (wl < (int)sizeof(warn)) {
+            int ovl = CountOverlappingDiodes(app);
+            if (ovl > 0)
+                wl += snprintf(warn + wl, sizeof(warn) - wl,
+                               "%d diodes partly overlap (or duplicate) another and are left out of the simulation. "
+                               "Remove them or run Optimise bypass diodes.\n",
+                               ovl);
             int unp = CountUnprotectedCells(app);
             int k = HotspotMaxCells(app);
             if (unp > 0)

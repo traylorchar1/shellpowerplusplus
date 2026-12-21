@@ -637,6 +637,11 @@ float HotspotWorstW(AppState *app, int k);
 // Wired cells not protected: inside no diode, or only inside diodes of more than
 // HotspotMaxCells cells (per-cell diode flags count as 1-cell diodes)
 int CountUnprotectedCells(AppState *app);
+// A diode over cells a..b (string order) would duplicate or partly overlap an existing diode of
+// the string (nested or separate is fine); olo/ohi receive that diode's range
+bool DiodeOverlapsExisting(AppState *app, int string_id, int a, int b, int *olo, int *ohi);
+// Placed diodes that duplicate or partly overlap an earlier one (the solver ignores them)
+int CountOverlappingDiodes(AppState *app);
 // Diode leads already on a cell (by id): 1 per diode ending on it, 2 for a diode across it alone
 int DiodeLeadsOnCell(AppState *app, int cell_id);
 // MPPT input minimum above the shortest string's working voltage: that string gives 0 W.

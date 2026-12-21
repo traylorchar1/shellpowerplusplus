@@ -488,6 +488,58 @@ float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b)
     return BypassWireOhmPerM(app) * len;
 }
 
+// Cell order range (lo..hi) of a placed diode; false if its cells are missing
+static bool DiodeRange(AppState *app, const BypassDiode *bd, int *lo, int *hi) {
+    int so = -1, eo = -1;
+    for (int c = 0; c < app->cell_count; c++) {
+        if (app->cells[c].id == bd->start_cell_id) so = app->cells[c].order_in_string;
+        if (app->cells[c].id == bd->end_cell_id) eo = app->cells[c].order_in_string;
+    }
+    if (so < 0 || eo < 0) return false;
+    *lo = so < eo ? so : eo;
+    *hi = so > eo ? so : eo;
+    return true;
+}
+
+bool DiodeOverlapsExisting(AppState *app, int string_id, int a, int b, int *olo, int *ohi) {
+    for (int d = 0; d < app->bypass_diode_count; d++) {
+        BypassDiode *bd = &app->bypass_diodes[d];
+        int lo, hi;
+        if (bd->string_id != string_id || !DiodeRange(app, bd, &lo, &hi)) continue;
+        bool same = lo == a && hi == b;
+        bool disjoint = b < lo || a > hi;
+        bool nested = (a >= lo && b <= hi) || (lo >= a && hi <= b);
+        if (same || (!disjoint && !nested)) {
+            if (olo) *olo = lo;
+            if (ohi) *ohi = hi;
+            return true;
+        }
+    }
+    return false;
+}
+
+int CountOverlappingDiodes(AppState *app) {
+    int n = 0;
+    for (int d = 0; d < app->bypass_diode_count; d++) {
+        BypassDiode *bd = &app->bypass_diodes[d];
+        int lo, hi;
+        if (!DiodeRange(app, bd, &lo, &hi)) continue;
+        for (int e = 0; e < d; e++) {
+            BypassDiode *be = &app->bypass_diodes[e];
+            int l2, h2;
+            if (be->string_id != bd->string_id || !DiodeRange(app, be, &l2, &h2)) continue;
+            bool same = lo == l2 && hi == h2;
+            bool disjoint = hi < l2 || lo > h2;
+            bool nested = (lo >= l2 && hi <= h2) || (l2 >= lo && h2 <= hi);
+            if (same || (!disjoint && !nested)) {
+                n++;
+                break;
+            }
+        }
+    }
+    return n;
+}
+
 bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char *why, int why_len) {
     int ia = -1, ib = -1;
     for (int c = 0; c < app->cell_count; c++) {
@@ -508,6 +560,20 @@ bool DiodeSegmentAllowed(AppState *app, int start_cell_id, int end_cell_id, char
     int last = -1;
     for (int c = 0; c < app->cell_count; c++)
         if (app->cells[c].string_id == sid && app->cells[c].order_in_string > last) last = app->cells[c].order_in_string;
+    // Diodes must be nested or separate: the solver (BypassSim_SolveString) drops a diode that
+    // partly overlaps another, so one placed that way would silently vanish from every sim
+    {
+        int lo, hi;
+        if (DiodeOverlapsExisting(app, sid, oa, ob, &lo, &hi)) {
+            if (why)
+                snprintf(why, why_len,
+                         lo == oa && hi == ob ? "a diode over cells #%d-#%d already exists"
+                                              : "it would partly overlap the diode over cells #%d-#%d (diodes must be "
+                                                "nested or separate)",
+                         lo + 1, hi + 1);
+            return false;
+        }
+    }
     // Diodes per cell lead: in string order a diode over cells oa..ob uses the lead on the
     // input side of cell oa and the lead on the output side of cell ob
     int per_lead = app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1;
