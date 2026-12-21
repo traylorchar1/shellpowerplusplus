@@ -432,12 +432,25 @@ float HotspotWorstW(AppState *app, int k) {
     return imp * v;
 }
 
+// Krstic, Tasic & Klimenta (2025), eq. 8: reverse voltage on the most shaded cell of a k-cell
+// diode group when the diode starts to conduct: Vr = V_on + c * (k - 1) * Voc. Here c = 1 (the
+// conservative end of their 0.85-1) and Voc is the cold-morning value (10 C), as for the
+// diode's reverse rating; V_on is the diode's drop at 0.1 A, 25 C (the knee).
+float HotspotReverseV(AppState *app, int k) {
+    int dmi = app->sim_settings.diode_model;
+    if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
+    float v_on = Diode_Vf(&DIODE_MODELS[dmi], 0.1f, 25.0f, app->cell.bypass_v_drop);
+    float voc_cold = app->cell.voc * (1.0f + 0.0027f * 15.0f);
+    return v_on + (k - 1) * voc_cold;
+}
+
+// Their eq. 9: the largest group whose most shaded cell never reaches the breakdown voltage
+// (breakdown concentrates current at defects: a local hotspot), N = 1 + (Vbr - V_on) / Voc
 int HotspotMaxCells(AppState *app) {
-    float lim = app->diode_opt.hotspot_max_w;
-    if (lim <= 0) return 100000;
-    if (HotspotWorstW(app, 100000) <= lim) return 100000; // breakdown caps it below the limit
+    float vbr = app->sim_settings.rev_vbr;
+    if (vbr <= 0) return 100000;
     int k = 1;
-    while (k < MAX_CELLS_PER_STRING && HotspotWorstW(app, k + 1) <= lim)
+    while (k < MAX_CELLS_PER_STRING && HotspotReverseV(app, k + 1) < vbr)
         k++;
     return k;
 }

@@ -769,8 +769,14 @@ static void RunDiodeOptimizerDP(AppState *app, const DiodeModel *dm, int max_seg
             if (lens[l]) REP(" %dx%d", lens[l], l);
         REP(")\n");
         if (uncovered) REP("WARNING: %d cells could not be covered under the placement rules\n", uncovered);
-        REP("Hotspot: worst case %.0f W in a shaded cell (limit %.0f W, Rev Vbr %.1f V)\n", HotspotWorstW(app, L),
-            app->diode_opt.hotspot_max_w, app->sim_settings.rev_vbr);
+        if (kh >= 100000)
+            REP("Hotspot: no breakdown limit (Rev Vbr not set)\n");
+        else
+            REP("Hotspot: a shaded cell reaches at most %.1f V reverse before its diode turns on, below Rev Vbr "
+                "%.1f V (breakdown rule allows <= %d cells per diode%s)\n",
+                HotspotReverseV(app, L), app->sim_settings.rev_vbr, kh,
+                kh < app->diode_opt.dp_max_cells ? ", stricter than Max cells" : "");
+        REP("  heat in that cell up to about %.0f W\n", HotspotWorstW(app, L));
         if (total > budget) REP("NOTE: %d diodes exceeds the budget of %d (covering every cell needs them)\n", total,
                                 budget);
         REP("Optimised on the mean of %d scenarios (base + %d randomised): %+.0f Wh vs no diodes; %d round%s "

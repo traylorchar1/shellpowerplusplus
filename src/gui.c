@@ -1453,6 +1453,14 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         if (dpLenEdit) app->gui_text_editing = true;
         GuiLabel((Rectangle) {x + 170, y, w - 170, 20}, "per diode");
         y += 24;
+        // Hotspot (breakdown rule): Rev Vbr caps how many cells one diode may span
+        int kh = HotspotMaxCells(app);
+        int L = app->diode_opt.dp_max_cells < kh ? app->diode_opt.dp_max_cells : kh;
+        GuiLabel((Rectangle) {x, y, w, 20},
+                 kh >= 100000 ? "Hotspot: set Rev Vbr for a breakdown limit"
+                              : TextFormat("Rev Vbr %.1f V: <= %d cells; using %d (%.1f V rev)", app->sim_settings.rev_vbr,
+                                           kh, L, HotspotReverseV(app, L)));
+        y += 22;
         GuiLabel((Rectangle) {x, y, 75, 20}, "Scenarios:");
         if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.dp_scenarios, 0, 7, dpScEdit))
             dpScEdit = !dpScEdit;
@@ -1464,17 +1472,7 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     static FloatFieldState g_mingain;
     FloatField(app, x, y, "Keep >=:", &g_mingain, &app->diode_opt.min_gain_pct, 0.05f, 0.0f, 5.0f, "% of race energy");
     y += 24;
-    // Hotspot protection: every cell inside a diode small enough for this worst-case dissipation
-    static FloatFieldState g_hot, g_wmv;
-    FloatField(app, x, y, "Hotspot <=:", &g_hot, &app->diode_opt.hotspot_max_w, 5.0f, 0.0f, 500.0f, "W per cell");
-    y += 24;
-    {
-        int k = HotspotMaxCells(app);
-        GuiLabel((Rectangle) {x + 75, y, w - 75, 20},
-                 k >= 100000 ? TextFormat("no limit (Rev Vbr %.1f V caps it)", app->sim_settings.rev_vbr)
-                             : TextFormat("-> <= %d cells per diode (%.0f W)", k, HotspotWorstW(app, k)));
-        y += 22;
-    }
+    static FloatFieldState g_wmv;
     // Monte Carlo runs for the extra diodes
     static bool mcEdit = false;
     GuiLabel((Rectangle) {x, y, 75, 20}, "MC runs:");

@@ -308,10 +308,7 @@ typedef struct {
     int wire_awg;
     float wire_extra_m, offlam_m;
     bool stability;          // unused (old exact-match stability check); kept for DIODEOPT4
-    // Hotspot protection: every wired cell must lie inside a diode small enough that a fully
-    // shaded cell dissipates at most hotspot_max_w: Imp * min((k-1)*Vmp + Vf, Rev Vbr) for the
-    // smallest diode of k cells around it (default 50 W; see HotspotMaxCells)
-    float hotspot_max_w;
+    float hotspot_max_w; // unused (old wattage hotspot limit; the rule is now HotspotMaxCells)
     // Wiring cap on diode length: the span wire (cell to cell + leads) may drop at most this
     // many mV at Imp (default 100 mV; 0 = no cap). Off-laminate runs are not part of the cap.
     float wire_max_mv;
@@ -627,12 +624,15 @@ int DiodeLeadCount(AppState *app, int string_id, int order, bool input_side);
 float DiodeLoopResistance(AppState *app, const SolarCell *a, const SolarCell *b);
 // Longest diode span (m, cell centre to cell centre) the wiring cap allows; 1e9 = no cap
 float DiodeMaxSpanM(AppState *app);
-// Largest number of cells one diode may span and still keep any shaded cell inside it
-// at or below diode_opt.hotspot_max_w (uses Rev Vbr); 100000 = no hotspot limit
+// Hotspot rule (Krstic et al. 2025, eqs. 8-9): the most shaded cell of a k-cell diode group sees
+// a reverse voltage of HotspotReverseV(k) = V_on + (k - 1) * Voc (cold) before the diode turns
+// on; HotspotMaxCells is the largest k that keeps it below Rev Vbr, so no shaded cell reaches
+// breakdown. 100000 = no limit (Rev Vbr <= 0).
+float HotspotReverseV(AppState *app, int k);
 int HotspotMaxCells(AppState *app);
-// Worst-case power (W) in a shaded cell whose smallest diode spans k cells: the other k-1
-// cells push it into reverse (k-1)*Vmp + Vf, or Rev Vbr if lower, while it carries up to Imp.
-// The worst shading is partial (a fully shaded cell passes little current).
+// Heat estimate (W) for a shaded cell whose smallest diode spans k cells, for the report: the
+// other k-1 cells push it into reverse (k-1)*Vmp + Vf while it carries up to Imp (capped at
+// Rev Vbr). The worst shading is partial (a fully shaded cell passes little current).
 float HotspotWorstW(AppState *app, int k);
 // Wired cells not protected: inside no diode, or only inside diodes of more than
 // HotspotMaxCells cells (per-cell diode flags count as 1-cell diodes)
