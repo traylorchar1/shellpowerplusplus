@@ -1462,10 +1462,14 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
         // Hotspot (breakdown rule): Rev Vbr caps how many cells one diode may span
         int kh = HotspotMaxCells(app);
         int L = app->diode_opt.dp_max_cells < kh ? app->diode_opt.dp_max_cells : kh;
-        GuiLabel((Rectangle) {x, y, w, 20},
-                 kh >= 100000 ? "Hotspot: set Rev Vbr for a breakdown limit"
-                              : TextFormat("Rev Vbr %.1f V: <= %d cells; using %d (%.1f V rev)", app->sim_settings.rev_vbr,
-                                           kh, L, HotspotReverseV(app, L)));
+        if (kh >= 100000)
+            GuiLabel((Rectangle) {x, y, w, 20}, "Hotspot: set a reverse limit for a cell cap");
+        else if (app->sim_settings.rev_model == 1)
+            GuiLabel((Rectangle) {x, y, w, 20}, TextFormat("Hotspot <= %d cells; %d: %.2f V, %.1f W", kh, L,
+                                                           HotspotReverseV(app, L), HotspotShadedW(app, L)));
+        else
+            GuiLabel((Rectangle) {x, y, w, 20}, TextFormat("Rev Vbr %.1f V: <= %d cells; using %d (%.1f V rev)",
+                                                           app->sim_settings.rev_vbr, kh, L, HotspotReverseV(app, L)));
         y += 22;
         GuiLabel((Rectangle) {x, y, 75, 20}, "Scenarios:");
         if (GuiSpinner((Rectangle) {x + 75, y, 90, 20}, NULL, &app->diode_opt.dp_scenarios, 0, 7, dpScEdit))
@@ -1540,16 +1544,37 @@ int DrawSimulationPanel(AppState *app, int x, int y, int w) {
     y += 24;
     FloatField(app, x, y, "Leads:", &g_wire_lead, &app->sim_settings.wire_lead_m, 1.0f, 0.0f, 100.0f, "m/str");
     y += 24;
-    // Cell reverse-bias branch (Bishop model) - placeholders until reverse I-V is measured
-    static FloatFieldState g_rsh, g_vbr, g_reva, g_revm;
-    FloatField(app, x, y, "Rev Rsh:", &g_rsh, &app->sim_settings.rev_rsh, 1.0f, 0.1f, 100000.0f, "ohm");
-    y += 24;
-    FloatField(app, x, y, "Rev Vbr:", &g_vbr, &app->sim_settings.rev_vbr, 1.0f, 0.5f, 100.0f, "V");
-    y += 24;
-    FloatField(app, x, y, "Rev a:", &g_reva, &app->sim_settings.rev_a, 1.0f, 0.0f, 10.0f, "");
-    y += 24;
-    FloatField(app, x, y, "Rev m:", &g_revm, &app->sim_settings.rev_m, 1.0f, 0.5f, 10.0f, "");
-    y += 26;
+    // Cell reverse-bias branch: measured power law (default, LONGi fit) or the Bishop model
+    {
+        int sel = app->sim_settings.rev_model == 1 ? 0 : 1;
+        GuiLabel((Rectangle) {x, y, 75, 20}, "Rev I-V:");
+        GuiToggleGroup((Rectangle) {x + 75, y, (w - 77) / 2, 20}, "Measured;Bishop", &sel);
+        app->sim_settings.rev_model = sel == 0 ? 1 : 0;
+        y += 24;
+    }
+    if (app->sim_settings.rev_model == 1) {
+        static FloatFieldState g_pk, g_pn, g_vl, g_pw;
+        GuiLabel((Rectangle) {x, y, w, 20}, "Dark reverse: I = k * V^n");
+        y += 22;
+        FloatField(app, x, y, "k:", &g_pk, &app->sim_settings.rev_pk_ma, 1.0f, 0.001f, 100000.0f, "mA at 1 V");
+        y += 24;
+        FloatField(app, x, y, "n:", &g_pn, &app->sim_settings.rev_pn, 1.0f, 0.5f, 20.0f, "");
+        y += 24;
+        FloatField(app, x, y, "Max Vr:", &g_vl, &app->sim_settings.rev_vlim, 1.0f, 0.0f, 100.0f, "V reverse (0 = none)");
+        y += 24;
+        FloatField(app, x, y, "Rev heat:", &g_pw, &app->sim_settings.rev_max_w, 1.0f, 0.0f, 1000.0f, "W max (0 = none)");
+        y += 26;
+    } else {
+        static FloatFieldState g_rsh, g_vbr, g_reva, g_revm;
+        FloatField(app, x, y, "Rev Rsh:", &g_rsh, &app->sim_settings.rev_rsh, 1.0f, 0.1f, 100000.0f, "ohm");
+        y += 24;
+        FloatField(app, x, y, "Rev Vbr:", &g_vbr, &app->sim_settings.rev_vbr, 1.0f, 0.5f, 100.0f, "V");
+        y += 24;
+        FloatField(app, x, y, "Rev a:", &g_reva, &app->sim_settings.rev_a, 1.0f, 0.0f, 10.0f, "");
+        y += 24;
+        FloatField(app, x, y, "Rev m:", &g_revm, &app->sim_settings.rev_m, 1.0f, 0.5f, 10.0f, "");
+        y += 26;
+    }
 
     return DrawInstantAndDayTools(app, x, y, w);
 }

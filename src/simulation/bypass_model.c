@@ -122,12 +122,20 @@ float Diode_LeakA(const DiodeModel *dm, float vr, float tc) {
 //------------------------------------------------------------------------------
 #define REV_TABLE_N 1024
 static float g_rev_v[REV_TABLE_N], g_rev_i[REV_TABLE_N];
-static CellReverseModel g_rev_cached = {-1, -1, -1, -1};
+static CellReverseModel g_rev_cached = {-1, -1, -1, -1, -1, -1, -1};
+static int g_rev_mode = 0;
+static float g_rev_pk = 1, g_rev_inv_pn = 1;
 
 static void BuildReverseTable(const CellReverseModel *rev) {
     if (memcmp(rev, &g_rev_cached, sizeof(*rev)) == 0)
         return;
     g_rev_cached = *rev;
+    g_rev_mode = (rev->mode == 1 && rev->pk > 0 && rev->pn > 0) ? 1 : 0;
+    if (g_rev_mode) {
+        g_rev_pk = rev->pk;
+        g_rev_inv_pn = 1.0f / rev->pn;
+        return;
+    }
     float rsh = rev->rsh > 1e-3f ? rev->rsh : 1e-3f;
     float vbr = rev->vbr > 0.1f ? rev->vbr : 0.1f;
     float vmax = rev->a > 0 ? vbr * 0.9999f : vbr; // with a = 0, vbr just caps the voltage
@@ -145,6 +153,8 @@ static void BuildReverseTable(const CellReverseModel *rev) {
 static float ReverseVoltage(float di) {
     if (di <= 0)
         return 0;
+    if (g_rev_mode) // measured power law, inverted exactly
+        return powf(di / g_rev_pk, g_rev_inv_pn);
     if (di >= g_rev_i[REV_TABLE_N - 1])
         return g_rev_v[REV_TABLE_N - 1];
     int lo = 0, hi = REV_TABLE_N - 1;

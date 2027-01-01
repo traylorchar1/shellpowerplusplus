@@ -333,8 +333,7 @@ static int PrepScenario(AppState *app, const DiodeModel *dm, int max_seg, const 
     sc->oc = (OptCtx) {app,     dm, app->cell.bypass_v_drop, cache.w, max_seg, app->diode_opt.max_leads_per_cell,
                        app->diode_opt.max_diodes_per_lead > 0 ? app->diode_opt.max_diodes_per_lead : 1, 0.0f};
     CellPreset *preset = &app->cell;
-    CellReverseModel rev = {app->sim_settings.rev_rsh, app->sim_settings.rev_vbr, app->sim_settings.rev_a,
-                            app->sim_settings.rev_m};
+    CellReverseModel rev = CellReverseFromSettings(app);
 
     // Per-string caches (cells in series order, whatever gaps the order numbers have)
     StrOpt *so = (StrOpt *)calloc(app->string_count, sizeof(StrOpt));
@@ -770,13 +769,20 @@ static void RunDiodeOptimizerDP(AppState *app, const DiodeModel *dm, int max_seg
         REP(")\n");
         if (uncovered) REP("WARNING: %d cells could not be covered under the placement rules\n", uncovered);
         if (kh >= 100000)
-            REP("Hotspot: no breakdown limit (Rev Vbr not set)\n");
+            REP("Hotspot: no limit set (Rev Vbr / reverse limits are 0)\n");
+        else if (app->sim_settings.rev_model == 1)
+            REP("Hotspot (measured reverse I-V, %.2f mA * V^%.2f): a dark cell sees at most %.2f V reverse, "
+                "%.1f W through its breakdown paths (limits %.2f V, %.1f W allow <= %d cells per diode%s)\n",
+                app->sim_settings.rev_pk_ma, app->sim_settings.rev_pn, HotspotReverseV(app, L), HotspotShadedW(app, L),
+                app->sim_settings.rev_vlim, app->sim_settings.rev_max_w, kh,
+                kh < app->diode_opt.dp_max_cells ? ", stricter than Max cells" : "");
         else
             REP("Hotspot: a shaded cell reaches at most %.1f V reverse before its diode turns on, below Rev Vbr "
                 "%.1f V (breakdown rule allows <= %d cells per diode%s)\n",
                 HotspotReverseV(app, L), app->sim_settings.rev_vbr, kh,
                 kh < app->diode_opt.dp_max_cells ? ", stricter than Max cells" : "");
-        REP("  heat in that cell up to about %.0f W\n", HotspotWorstW(app, L));
+        REP("  total heat in a partly shaded cell up to about %.0f W%s\n", HotspotWorstW(app, L),
+            app->sim_settings.rev_model == 1 ? " (its own photocurrent, spread over its lit area)" : "");
         if (total > budget) REP("NOTE: %d diodes exceeds the budget of %d (covering every cell needs them)\n", total,
                                 budget);
         REP("Optimised on the mean of %d scenarios (base + %d randomised): %+.0f Wh vs no diodes; %d round%s "

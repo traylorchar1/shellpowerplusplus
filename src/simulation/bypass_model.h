@@ -51,11 +51,16 @@ float Diode_LeakA(const DiodeModel *dm, float vr, float tc);
 // Bishop (1988) reverse-bias branch of a cell, used for currents above its Isc:
 //   I_excess = (|V| / rsh) * (1 + a * (1 - |V|/vbr)^(-m)),  |V| < vbr
 // a = 0 gives a plain shunt resistance (no avalanche).
+// mode 1 instead uses a measured power law (soft breakdown, no hard knee):
+//   I_excess = pk * |V|^pn   (pk in A; LONGi HPBC half-cell fit: 2.01 mA * V^4.62)
 typedef struct {
     float rsh; // shunt resistance (ohm)
     float vbr; // breakdown voltage magnitude (V, > 0)
     float a;   // avalanche fraction
     float m;   // avalanche exponent
+    int mode;  // 0 = Bishop, 1 = power law
+    float pk;  // power-law coefficient (A at 1 V)
+    float pn;  // power-law exponent
 } CellReverseModel;
 
 typedef struct {

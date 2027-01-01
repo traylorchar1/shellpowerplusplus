@@ -347,8 +347,7 @@ static int SolveStringPhysical(AppState *app, const CellString *str, const float
 
     int dm = app->sim_settings.diode_model;
     if (dm < 0 || dm >= DIODE_MODEL_COUNT) dm = 0;
-    CellReverseModel rev = {app->sim_settings.rev_rsh, app->sim_settings.rev_vbr, app->sim_settings.rev_a,
-                            app->sim_settings.rev_m};
+    CellReverseModel rev = CellReverseFromSettings(app);
     BypassSim_SolveString(traces, temps, n, segs, ns, &DIODE_MODELS[dm], preset->bypass_v_drop, &rev, result,
                           detail);
     return n;
@@ -422,13 +421,38 @@ float DiodeMaxSpanM(AppState *app) {
     return m > 0 ? m : 0;
 }
 
+CellReverseModel CellReverseFromSettings(const AppState *app) {
+    const SimSettings *s = &app->sim_settings;
+    CellReverseModel r = {s->rev_rsh, s->rev_vbr, s->rev_a, s->rev_m, s->rev_model == 1 ? 1 : 0,
+                          s->rev_pk_ma * 1e-3f, s->rev_pn};
+    return r;
+}
+
+static bool RevMeasured(const AppState *app) {
+    return app->sim_settings.rev_model == 1 && app->sim_settings.rev_pk_ma > 0 && app->sim_settings.rev_pn > 0;
+}
+
+// Concentrated heat: the current a fully dark cell passes through its reverse (breakdown/leakage)
+// paths at the worst-case reverse voltage of a k-cell group (HotspotReverseV), from the measured
+// curve: P = I(V) * V, I capped at Isc. This is the heat that can localise at defects. A partly
+// shaded cell also carries its own photocurrent in reverse, but that heat is spread over its lit
+// area (HotspotWorstW estimates the total).
+float HotspotShadedW(AppState *app, int k) {
+    float v = HotspotReverseV(app, k);
+    float i = app->sim_settings.rev_pk_ma * 1e-3f * powf(v, app->sim_settings.rev_pn);
+    if (i > app->cell.isc) i = app->cell.isc;
+    return i * v;
+}
+
+// Total heat in the worst partly shaded cell (estimate): it carries about Imp in reverse while the
+// other cells at Vmp push it to (k - 1) Vmp + Vf. With the Bishop model, breakdown caps the voltage.
 float HotspotWorstW(AppState *app, int k) {
     int dmi = app->sim_settings.diode_model;
     if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
     float imp = app->cell.imp, vf = Diode_Vf(&DIODE_MODELS[dmi], imp, 25.0f, app->cell.bypass_v_drop);
     float v = (k - 1) * app->cell.vmp + vf; // the other cells under the diode push it into reverse
     float vbr = app->sim_settings.rev_vbr;
-    if (vbr > 0 && v > vbr) v = vbr; // ...until it breaks down
+    if (!RevMeasured(app) && vbr > 0 && v > vbr) v = vbr; // ...until it breaks down
     return imp * v;
 }
 
@@ -439,14 +463,30 @@ float HotspotWorstW(AppState *app, int k) {
 float HotspotReverseV(AppState *app, int k) {
     int dmi = app->sim_settings.diode_model;
     if (dmi < 0 || dmi >= DIODE_MODEL_COUNT) dmi = 1;
-    float v_on = Diode_Vf(&DIODE_MODELS[dmi], 0.1f, 25.0f, app->cell.bypass_v_drop);
+    // Smart bypass switches (SM74611, SPV1001) start through the FET's body diode (~0.6 V, TI SM74611
+    // datasheet 7.3) before the FET takes over, so the knee is 0.6 V, not their low average drop.
+    float v_on = DIODE_MODELS[dmi].kind == DIODE_KIND_SMART
+                     ? 0.6f
+                     : Diode_Vf(&DIODE_MODELS[dmi], 0.1f, 25.0f, app->cell.bypass_v_drop);
     float voc_cold = app->cell.voc * (1.0f + 0.0027f * 15.0f);
     return v_on + (k - 1) * voc_cold;
 }
 
-// Their eq. 9: the largest group whose most shaded cell never reaches the breakdown voltage
-// (breakdown concentrates current at defects: a local hotspot), N = 1 + (Vbr - V_on) / Voc
+// Largest diode group that keeps its most shaded cell safe.
+// Bishop model: their eq. 9, the cell never reaches the breakdown voltage (breakdown concentrates
+// current at defects: a local hotspot), N = 1 + (Vbr - V_on) / Voc.
+// Measured curve (soft breakdown, no knee): the reverse voltage stays within rev_vlim (the measured
+// range) and a dark cell's breakdown-path heat within rev_max_w.
 int HotspotMaxCells(AppState *app) {
+    if (RevMeasured(app)) {
+        float vl = app->sim_settings.rev_vlim, pw = app->sim_settings.rev_max_w;
+        if (vl <= 0 && pw <= 0) return 100000;
+        int k = 1;
+        while (k < MAX_CELLS_PER_STRING && (vl <= 0 || HotspotReverseV(app, k + 1) <= vl) &&
+               (pw <= 0 || HotspotShadedW(app, k + 1) <= pw))
+            k++;
+        return k;
+    }
     float vbr = app->sim_settings.rev_vbr;
     if (vbr <= 0) return 100000;
     int k = 1;
@@ -897,6 +937,11 @@ void AppInit(AppState *app) {
     app->sim_settings.rev_vbr = 15.0f; // generic c-Si placeholder
     app->sim_settings.rev_a = 0.1f;
     app->sim_settings.rev_m = 3.0f;
+    app->sim_settings.rev_model = 1; // measured LONGi HPBC reverse I-V (power-law fit)
+    app->sim_settings.rev_pk_ma = 2.01f;
+    app->sim_settings.rev_pn = 4.62f;
+    app->sim_settings.rev_vlim = 3.7f; // top of the measured curve
+    app->sim_settings.rev_max_w = 5.0f;
     app->sim_run = false;
 
     // UI
@@ -4310,6 +4355,8 @@ bool SaveProject(AppState *app, const char *path) {
     }
     fprintf(f, "DIODEMODEL %d %.6f %.6f %.6f %.6f\n", app->sim_settings.diode_model, app->sim_settings.rev_rsh,
             app->sim_settings.rev_vbr, app->sim_settings.rev_a, app->sim_settings.rev_m);
+    fprintf(f, "REVIV %d %.4f %.4f %.3f %.3f\n", app->sim_settings.rev_model, app->sim_settings.rev_pk_ma,
+            app->sim_settings.rev_pn, app->sim_settings.rev_vlim, app->sim_settings.rev_max_w);
     fprintf(f, "NEXT %d %d %d\n", app->next_cell_id, app->next_string_id, app->next_bypass_diode_id);
 
     fprintf(f, "CELLS %d\n", app->cell_count);
@@ -4403,6 +4450,11 @@ bool LoadProject(AppState *app, const char *path) {
     app->sim_settings.rev_vbr = 15.0f;
     app->sim_settings.rev_a = 0.1f;
     app->sim_settings.rev_m = 3.0f;
+    app->sim_settings.rev_model = 1; // measured LONGi HPBC reverse I-V (power-law fit)
+    app->sim_settings.rev_pk_ma = 2.01f;
+    app->sim_settings.rev_pn = 4.62f;
+    app->sim_settings.rev_vlim = 3.7f; // top of the measured curve
+    app->sim_settings.rev_max_w = 5.0f;
 
     char loaded_mesh_path[MAX_PATH_LENGTH] = {0};
     char mesh_name[MAX_PATH_LENGTH] = {0};
@@ -4549,6 +4601,10 @@ bool LoadProject(AppState *app, const char *path) {
                    &app->sim_settings.rev_vbr, &app->sim_settings.rev_a, &app->sim_settings.rev_m);
             if (app->sim_settings.diode_model < 0 || app->sim_settings.diode_model >= DIODE_MODEL_COUNT)
                 app->sim_settings.diode_model = 1;
+        } else if (strncmp(line, "REVIV ", 6) == 0) {
+            sscanf(line + 6, "%d %f %f %f %f", &app->sim_settings.rev_model, &app->sim_settings.rev_pk_ma,
+                   &app->sim_settings.rev_pn, &app->sim_settings.rev_vlim, &app->sim_settings.rev_max_w);
+            if (app->sim_settings.rev_model != 0) app->sim_settings.rev_model = 1;
         } else if (strncmp(line, "MPPT ", 5) == 0) {
             sscanf(line + 5, "%d %f %f %f", &app->sim_settings.mppt_type, &app->sim_settings.battery_voltage,
                    &app->sim_settings.ambient_temp, &app->sim_settings.mppt_vin_min);

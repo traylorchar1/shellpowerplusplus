@@ -5,6 +5,7 @@
 #include "raylib.h"
 #include "raymath.h"
 #include "simulation/iv_trace.h"
+#include "simulation/bypass_model.h"
 
 //------------------------------------------------------------------------------
 // Constants
@@ -165,6 +166,14 @@ typedef struct {
     float rev_vbr; // cell breakdown voltage magnitude (V)
     float rev_a;   // Bishop avalanche fraction
     float rev_m;   // Bishop avalanche exponent
+    // Measured reverse I-V (rev_model 1, the default): I = rev_pk_ma mA * |V|^rev_pn (LONGi fit 2.01, 4.62).
+    // Hotspot limit: a shaded cell may see at most rev_vlim V reverse (top of the measured data) and
+    // dissipate at most rev_max_w W through its breakdown paths. Saved as REVIV.
+    int rev_model;   // 0 = Bishop (rev_rsh/vbr/a/m), 1 = measured power law
+    float rev_pk_ma; // mA at 1 V reverse
+    float rev_pn;    // exponent
+    float rev_vlim;  // max reverse volts on a shaded cell (0 = none)
+    float rev_max_w; // max breakdown-path heat in a dark cell (W, 0 = none)
 } SimSettings;
 
 // Auto-layout settings
@@ -634,6 +643,8 @@ int HotspotMaxCells(AppState *app);
 // other k-1 cells push it into reverse (k-1)*Vmp + Vf while it carries up to Imp (capped at
 // Rev Vbr). The worst shading is partial (a fully shaded cell passes little current).
 float HotspotWorstW(AppState *app, int k);
+float HotspotShadedW(AppState *app, int k);
+CellReverseModel CellReverseFromSettings(const AppState *app);
 // Wired cells not protected: inside no diode, or only inside diodes of more than
 // HotspotMaxCells cells (per-cell diode flags count as 1-cell diodes)
 int CountUnprotectedCells(AppState *app);
